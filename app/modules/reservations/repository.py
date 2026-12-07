@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import Select, exists, func, literal, select, text
+from sqlalchemy import Select, exists, func, literal, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -15,13 +15,17 @@ from app.modules.reservations.models import Reservation, ReservationStatus
 from app.modules.resources.models import Resource
 from app.modules.users.models import User
 
-# Rezervările care ocupă resursa (aceleași ca în constrângerea `reservations_no_overlap`).
-OCCUPYING_STATUSES = (
+# Rezervările care ocupă resursa în calendar: cererile în așteptare, rezervările confirmate și
+# cele în desfășurare (aceleași stări ca în constrângerea `reservations_no_overlap`).
+BLOCKING_RESERVATION_STATUSES = (
     ReservationStatus.PENDING,
     ReservationStatus.PENDING_ADMIN,
     ReservationStatus.CONFIRMED,
     ReservationStatus.IN_PROGRESS,
 )
+
+# Blocările de mentenanță care ocupă resursa (programate sau în curs).
+BLOCKING_MAINTENANCE_STATUSES = ("SCHEDULED", "ACTIVE")
 
 NO_OVERLAP_CONSTRAINT = "reservations_no_overlap"
 
@@ -92,11 +96,6 @@ class ReservationRepository:
         )
         return self._session.scalars(statement).first()
 
-    def find_resource(self, resource_id: int) -> Resource | None:
-        """Întoarce resursa neștearsă cu id-ul dat, cu regulile ei, sau `None`."""
-        resource = self._session.get(Resource, resource_id)
-        return resource if resource is not None and resource.deleted_at is None else None
-
     def find_project(self, project_id: int) -> Project | None:
         """Întoarce proiectul cu id-ul dat, cu echipa lui, sau `None`."""
         return self._session.get(Project, project_id)
@@ -135,7 +134,7 @@ class ReservationRepository:
         statement = select(
             exists().where(
                 Reservation.resource_id == resource_id,
-                Reservation.status.in_(OCCUPYING_STATUSES),
+                Reservation.status.in_(BLOCKING_RESERVATION_STATUSES),
                 Reservation.start_at < end + margin,
                 Reservation.end_at > start - margin,
             )
@@ -187,6 +186,40 @@ class ReservationRepository:
         """Salvează modificările și reîncarcă rezervarea."""
         self._session.commit()
         self._session.refresh(reservation)
+
+    def find_resource(self, resource_id: int) -> Resource | None:
+        """Întoarce resursa din catalog (nestearsă) cu id-ul dat, cu regulile ei, sau `None`."""
+        statement = select(Resource).where(
+            Resource.id == resource_id, Resource.deleted_at.is_(None)
+        )
+        return self._session.scalars(statement).first()
+
+    def find_blocking_reservations(
+        self, resource_id: int, start: datetime, end: datetime
+    ) -> Sequence[Reservation]:
+        """Întoarce rezervările care ocupă resursa și se suprapun cu intervalul `[start, end)`."""
+        statement = select(Reservation).where(
+            Reservation.resource_id == resource_id,
+            Reservation.status.in_(BLOCKING_RESERVATION_STATUSES),
+            Reservation.start_at < end,
+            Reservation.end_at > start,
+        )
+        return self._session.scalars(statement).all()
+
+    def find_blocking_maintenance(
+        self, resource_id: int, start: datetime, end: datetime
+    ) -> Sequence[MaintenanceBlock]:
+        """Întoarce blocările de mentenanță care se suprapun cu intervalul `[start, end)`.
+
+        O blocare fără sfârșit (durată nedeterminată) ține până la anulare sau încheiere.
+        """
+        statement = select(MaintenanceBlock).where(
+            MaintenanceBlock.resource_id == resource_id,
+            MaintenanceBlock.status.in_(BLOCKING_MAINTENANCE_STATUSES),
+            MaintenanceBlock.start_at < end,
+            or_(MaintenanceBlock.end_at.is_(None), MaintenanceBlock.end_at > start),
+        )
+        return self._session.scalars(statement).all()
 
     def find_page(
         self, reservation_filter: ReservationFilter, page: int, size: int
