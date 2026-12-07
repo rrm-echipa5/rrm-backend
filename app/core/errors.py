@@ -107,13 +107,11 @@ class InvalidCredentialsError(ApiError):
     """E-mailul sau parola nu sunt corecte (401 `INVALID_CREDENTIALS`).
 
     Mesajul este același pentru e-mail inexistent și parolă greșită, ca să nu se poată afla
-    ce conturi există.
+    ce conturi există. La pasul 2 se folosește mesajul despre cod.
     """
 
-    def __init__(self) -> None:
-        super().__init__(
-            HTTPStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "E-mailul sau parola nu sunt corecte."
-        )
+    def __init__(self, detail: str = "E-mailul sau parola nu sunt corecte.") -> None:
+        super().__init__(HTTPStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", detail)
 
 
 class ConflictError(ApiError):

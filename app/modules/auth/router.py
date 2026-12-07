@@ -6,16 +6,16 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.db.session import get_session
 from app.modules.auth.repository import AuthRepository
-from app.modules.auth.schemas import LoginRequest, LoginResult
+from app.modules.auth.schemas import AuthTokens, LoginRequest, LoginResult, TwoFactorVerifyRequest
 from app.modules.auth.service import AuthService
 from app.modules.resources.router import PROBLEM_RESPONSES
 
 router = APIRouter(prefix="/auth", tags=["Autentificare"])
 
-LOGIN_RESPONSES: dict[int | str, dict[str, object]] = {
+AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     status.HTTP_400_BAD_REQUEST: PROBLEM_RESPONSES[status.HTTP_400_BAD_REQUEST],
     status.HTTP_401_UNAUTHORIZED: PROBLEM_RESPONSES[status.HTTP_400_BAD_REQUEST]
-    | {"description": "E-mailul sau parola nu sunt corecte (`INVALID_CREDENTIALS`)."},
+    | {"description": "Datele de autentificare nu sunt corecte (`INVALID_CREDENTIALS`)."},
 }
 
 
@@ -32,7 +32,7 @@ Service = Annotated[AuthService, Depends(get_auth_service)]
 
 @router.post(
     "/login",
-    responses=LOGIN_RESPONSES,
+    responses=AUTH_RESPONSES,
     response_model_exclude_none=True,
     response_model_by_alias=True,
 )
@@ -44,3 +44,19 @@ def login(body: LoginRequest, service: Service) -> LoginResult:
     Altfel conține direct token-urile. Rol: public.
     """
     return service.login(body)
+
+
+@router.post(
+    "/2fa/verify",
+    responses=AUTH_RESPONSES,
+    response_model_exclude_none=True,
+    response_model_by_alias=True,
+)
+def verify_two_factor(body: TwoFactorVerifyRequest, service: Service) -> AuthTokens:
+    """Verificarea în 2 pași: codul de 6 cifre din aplicația de autentificare.
+
+    `challengeId` vine de la `POST /auth/login` și e valabil 5 minute. Cu
+    `rememberDevice: true`, răspunsul conține un `deviceToken` care scutește dispozitivul
+    de cod timp de 5 zile. Rol: public (cu `challengeId`).
+    """
+    return service.verify_two_factor(body)

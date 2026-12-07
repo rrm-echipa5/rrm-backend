@@ -22,6 +22,14 @@ class LoginRequest(ApiModel):
     device_token: str | None = Field(default=None, max_length=200)
 
 
+class TwoFactorVerifyRequest(ApiModel):
+    """Corpul `POST /auth/2fa/verify` (`TwoFactorVerifyRequest`)."""
+
+    challenge_id: uuid.UUID
+    code: str = Field(pattern=r"^[0-9]{6}$")
+    remember_device: bool = False
+
+
 class LoginStatus(StrEnum):
     """Rezultatul primului pas al autentificării."""
 

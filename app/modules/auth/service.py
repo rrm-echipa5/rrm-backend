@@ -3,20 +3,33 @@ from datetime import UTC, datetime, timedelta
 
 from app.core.config import Settings
 from app.core.errors import InvalidCredentialsError
-from app.modules.auth.models import RefreshToken, TwoFactorChallenge
+from app.modules.auth.models import RefreshToken, TrustedDevice, TwoFactorChallenge
 from app.modules.auth.repository import AuthRepository
-from app.modules.auth.schemas import AuthTokens, LoginRequest, LoginResult, LoginStatus
+from app.modules.auth.schemas import (
+    AuthTokens,
+    LoginRequest,
+    LoginResult,
+    LoginStatus,
+    TwoFactorVerifyRequest,
+)
 from app.modules.auth.security import (
     create_access_token,
     hash_token,
     new_opaque_token,
     verify_password,
+    verify_totp,
 )
 from app.modules.users.models import User
 
 # Cât timp e valabil `challengeId` pentru `POST /auth/2fa/verify` (rrm-api.yaml).
 CHALLENGE_LIFETIME = timedelta(minutes=5)
+# După atâtea coduri greșite, `challengeId` nu mai poate fi folosit (limita din schema.sql).
+MAX_CODE_ATTEMPTS = 5
+INVALID_CODE = "Codul nu este corect sau a expirat. Autentifică-te din nou dacă a expirat."
 ACCESS_TOKEN_MINUTES_SETTING = "auth.accessTokenMinutes"  # noqa: S105 - cheia setării
+TRUSTED_DEVICE_DAYS_SETTING = "auth.trustedDeviceDays"
+# Câte zile rămâne memorat un dispozitiv când lipsește setarea globală (rrm-api.yaml).
+DEFAULT_TRUSTED_DEVICE_DAYS = 5
 
 
 class AuthService:
@@ -53,9 +66,51 @@ class AuthService:
         self.repository.commit()
         return LoginResult(status=LoginStatus.AUTHENTICATED, tokens=tokens)
 
+    def verify_two_factor(self, request: TwoFactorVerifyRequest) -> AuthTokens:
+        """Verifică codul TOTP pentru `challengeId` și întoarce token-urile sesiunii.
+
+        Un `challengeId` se folosește o singură dată și acceptă cel mult 5 coduri greșite.
+        Cu `rememberDevice`, răspunsul conține și `deviceToken`, care scutește dispozitivul
+        de cod la următoarele login-uri, timp de `auth.trustedDeviceDays` zile.
+
+        Raises:
+            InvalidCredentialsError: Cod greșit, `challengeId` inexistent, expirat sau epuizat.
+        """
+        now = datetime.now(UTC)
+        challenge = self.repository.lock_challenge(request.challenge_id)
+        if challenge is None:
+            raise InvalidCredentialsError(INVALID_CODE)
+        user = self.repository.get_user(challenge.user_id)
+        if (
+            challenge.expires_at <= now
+            or user is None
+            or not user.is_active
+            or user.totp_secret is None
+        ):
+            self._discard(challenge)
+            raise InvalidCredentialsError(INVALID_CODE)
+
+        if not verify_totp(user.totp_secret, request.code, now):
+            challenge.attempts += 1
+            if challenge.attempts >= MAX_CODE_ATTEMPTS:
+                self._discard(challenge)
+            else:
+                self.repository.commit()
+            raise InvalidCredentialsError(INVALID_CODE)
+
+        self.repository.delete(challenge)
+        tokens = self.issue_tokens(user, now)
+        if request.remember_device:
+            tokens.device_token = self._remember_device(user, now)
+        self.repository.commit()
+        return tokens
+
     def issue_tokens(self, user: User, now: datetime) -> AuthTokens:
         """Creează token-ul de acces și salvează (ca hash) un token de reînnoire nou."""
-        lifetime = timedelta(minutes=self._access_token_minutes())
+        minutes = self._positive_int_setting(
+            ACCESS_TOKEN_MINUTES_SETTING, self.settings.access_token_minutes
+        )
+        lifetime = timedelta(minutes=minutes)
         access_token = create_access_token(
             user_id=user.id,
             role=user.role,
@@ -78,14 +133,32 @@ class AuthService:
             refresh_token=refresh_token,
         )
 
+    def _discard(self, challenge: TwoFactorChallenge) -> None:
+        """Șterge definitiv cererea de cod (expirată sau cu prea multe încercări)."""
+        self.repository.delete(challenge)
+        self.repository.commit()
+
+    def _remember_device(self, user: User, now: datetime) -> str:
+        """Memorează dispozitivul și întoarce token-ul lui; în baza de date rămâne doar hash-ul."""
+        days = self._positive_int_setting(TRUSTED_DEVICE_DAYS_SETTING, DEFAULT_TRUSTED_DEVICE_DAYS)
+        device_token = new_opaque_token()
+        self.repository.add(
+            TrustedDevice(
+                user_id=user.id,
+                token_hash=hash_token(device_token),
+                expires_at=now + timedelta(days=days),
+            )
+        )
+        return device_token
+
     def _is_trusted(self, user: User, device_token: str | None, now: datetime) -> bool:
         if not device_token:
             return False
         return self.repository.is_trusted_device(user.id, hash_token(device_token), now)
 
-    def _access_token_minutes(self) -> int:
-        """Durata token-ului de acces din setarea globală, cu valoarea din config ca rezervă."""
-        value = self.repository.get_setting(ACCESS_TOKEN_MINUTES_SETTING)
+    def _positive_int_setting(self, key: str, default: int) -> int:
+        """O setare globală numerică pozitivă, cu valoarea dată ca rezervă."""
+        value = self.repository.get_setting(key)
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return value
-        return self.settings.access_token_minutes
+        return default
