@@ -1,16 +1,17 @@
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Query
-from pydantic import AwareDatetime
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
+from pydantic import AwareDatetime, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
-from app.core.errors import FieldError, ValidationFailedError
+from app.core.errors import PROBLEM_MEDIA_TYPE, FieldError, Problem, ValidationFailedError
 from app.db.session import get_session
 from app.modules.reservations.models import ReservationStatus
 from app.modules.reservations.repository import ReservationFilter, ReservationRepository
 from app.modules.reservations.schemas import (
     CancelReservationRequest,
+    ReservationCreateRequest,
     ReservationOut,
     ReservationSummaryPage,
 )
@@ -64,6 +65,51 @@ def list_my_reservations(  # noqa: PLR0913 - parametrii de filtrare din rrm-api.
         descending=direction == "desc",
     )
     return service.list_my_reservations(reservation_filter, page, size)
+
+
+class SlotConflictProblem(Problem):
+    """Intervalul ocupat (`SlotConflictProblem`), cu sloturile alternative."""
+
+    alternative_slots: list[dict[str, Any]] = Field(alias="alternativeSlots")
+
+
+CREATE_RESPONSES: dict[int | str, dict[str, object]] = PROBLEM_RESPONSES | {
+    status.HTTP_409_CONFLICT: {
+        "model": SlotConflictProblem,
+        "content": {PROBLEM_MEDIA_TYPE: {}},
+        "description": "Intervalul e ocupat de o rezervare activă sau de o mentenanță.",
+    },
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        "model": Problem,
+        "content": {PROBLEM_MEDIA_TYPE: {}},
+        "description": "Cererea încalcă o regulă a resursei sau bugetul proiectului.",
+    },
+}
+
+
+@router.post("/reservations", status_code=status.HTTP_201_CREATED, responses=CREATE_RESPONSES)
+def create_reservation(
+    body: ReservationCreateRequest, service: Service, request: Request, response: Response
+) -> ReservationOut:
+    """Creează o cerere de rezervare, după regulile resursei și bugetul proiectului.
+
+    Întoarce `CONFIRMED` pentru fluxul `AUTO` sau pentru coordonatorul echipei proiectului,
+    altfel `PENDING`. Intervalul ocupat dă 409 `SLOT_UNAVAILABLE`, iar o regulă încălcată 422
+    cu codul ei. Roluri: `STUDENT`, `RESEARCHER`.
+    """
+    if body.end <= body.start:
+        raise ValidationFailedError(
+            [
+                FieldError(
+                    field="end", message="Sfârșitul intervalului trebuie să fie după început."
+                )
+            ]
+        )
+    reservation = service.create_reservation(body)
+    response.headers["Location"] = str(
+        request.url_for("get_reservation", reservation_id=reservation.id)
+    )
+    return reservation
 
 
 @router.get("/reservations/{reservation_id}", responses=PROBLEM_RESPONSES)

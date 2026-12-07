@@ -1,18 +1,39 @@
 import math
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
-from app.core.errors import ConflictError, ForbiddenError, NotFoundError
+from app.core.errors import (
+    BusinessRuleError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    SlotUnavailableError,
+)
 from app.modules.notifications.models import Notification, NotificationChannel, NotificationType
+from app.modules.projects.models import Project
 from app.modules.reservations.models import Reservation, ReservationStatus
-from app.modules.reservations.repository import ReservationFilter, ReservationRepository
+from app.modules.reservations.repository import (
+    OverlapError,
+    ReservationFilter,
+    ReservationRepository,
+)
 from app.modules.reservations.schemas import (
     Cancellation,
+    ReservationCreateRequest,
     ReservationOut,
     ReservationSummary,
     ReservationSummaryPage,
 )
-from app.modules.resources.schemas import PageMeta, UserRef
+from app.modules.resources.models import (
+    DEFAULT_BREAK_BETWEEN_MINUTES,
+    DEFAULT_CHECK_IN_DEADLINE_MINUTES,
+    DEFAULT_MAX_DURATION_MINUTES,
+    DEFAULT_MIN_DURATION_MINUTES,
+    Resource,
+)
+from app.modules.resources.schemas import ApprovalFlow, PageMeta, UserRef
 from app.modules.users.models import Role
 
 # Rolurile care au rezervări proprii (`GET /users/me/reservations` din rrm-api.yaml).
@@ -25,6 +46,47 @@ CANCELLABLE_STATUSES = frozenset(
 
 # Orele din textul notificărilor se afișează în ora României, ca în restul interfeței.
 LOCAL_TIMEZONE = ZoneInfo("Europe/Bucharest")
+
+SECONDS_PER_MINUTE = 60
+MINUTES_PER_HOUR = 60
+SECONDS_PER_HOUR = 3600
+
+
+@dataclass(frozen=True)
+class _Rules:
+    """Regulile de utilizare ale resursei, cu valorile implicite dacă resursa nu le are."""
+
+    min_duration_minutes: int = DEFAULT_MIN_DURATION_MINUTES
+    max_duration_minutes: int = DEFAULT_MAX_DURATION_MINUTES
+    break_between_minutes: int = DEFAULT_BREAK_BETWEEN_MINUTES
+    check_in_deadline_minutes: int = DEFAULT_CHECK_IN_DEADLINE_MINUTES
+    required_certification_level: int | None = None
+
+    @classmethod
+    def of(cls, resource: Resource) -> "_Rules":
+        rule = resource.usage_rule
+        if rule is None:
+            return cls()
+        return cls(
+            min_duration_minutes=rule.min_duration_minutes,
+            max_duration_minutes=rule.max_duration_minutes,
+            break_between_minutes=rule.break_between_minutes,
+            check_in_deadline_minutes=rule.check_in_deadline_minutes,
+            required_certification_level=rule.required_certification_level,
+        )
+
+
+def format_minutes(minutes: int) -> str:
+    """Durata pentru mesaje: `30 min`, `2 h`, `1 h 30 min`."""
+    hours, rest = divmod(minutes, MINUTES_PER_HOUR)
+    if hours == 0:
+        return f"{rest} min"
+    return f"{hours} h" if rest == 0 else f"{hours} h {rest} min"
+
+
+def format_hours(hours: Decimal) -> str:
+    """Orele pentru mesaje, fără zecimale inutile: `60`, `1.5`."""
+    return f"{hours.normalize():f}"
 
 
 class ReservationService:
@@ -108,6 +170,129 @@ class ReservationService:
         )
         self._repository.commit_and_refresh(reservation)
         return self._to_out(reservation)
+
+    def create_reservation(self, request: ReservationCreateRequest) -> ReservationOut:
+        """Creează cererea de rezervare după regulile resursei (KAN-73).
+
+        Verificările merg în ordinea: starea resursei, intervalul din trecut, durata,
+        suprapunerea (409 `SLOT_UNAVAILABLE`, înaintea pauzei), pauza față de rezervările
+        active, certificarea, apartenența la echipa proiectului și bugetul. Cererea devine
+        `CONFIRMED` dacă resursa are fluxul `AUTO` sau solicitantul coordonează echipa
+        proiectului; altfel rămâne `PENDING`.
+        """
+        if self._role() not in REQUESTER_ROLES:
+            raise ForbiddenError("Doar studenții și cercetătorii pot solicita rezervări.")
+        resource = self._repository.find_resource(request.resource_id)
+        if resource is None:
+            raise NotFoundError(f"Resursa {request.resource_id} nu există.")
+        project = self._repository.find_project(request.project_id)
+        if project is None:
+            raise NotFoundError(f"Proiectul {request.project_id} nu există.")
+        rules = _Rules.of(resource)
+        now = datetime.now(UTC)
+        self._check_resource_and_duration(resource, rules, request, now)
+        self._check_availability(resource, rules, request)
+        self._check_certification(resource, rules, request, now)
+        self._check_project(project, request)
+        confirmed = resource.approval_flow == ApprovalFlow.AUTO or (
+            project.team.coordinator_id == self._current_user_id
+        )
+        reservation = Reservation(
+            resource_id=resource.id,
+            requester_id=self._current_user_id,
+            project_id=project.id,
+            start_at=request.start,
+            end_at=request.end,
+            purpose=request.purpose,
+            status=ReservationStatus.CONFIRMED if confirmed else ReservationStatus.PENDING,
+            approval_flow=resource.approval_flow,
+            check_in_deadline=min(
+                request.start + timedelta(minutes=rules.check_in_deadline_minutes), request.end
+            ),
+        )
+        try:
+            self._repository.add_and_commit(reservation)
+        except OverlapError as error:
+            raise SlotUnavailableError(self._slot_taken(request)) from error
+        return self._to_out(reservation)
+
+    @staticmethod
+    def _check_resource_and_duration(
+        resource: Resource, rules: _Rules, request: ReservationCreateRequest, now: datetime
+    ) -> None:
+        if resource.status != "ACTIVE":
+            raise BusinessRuleError(
+                "RESOURCE_NOT_ACTIVE", "Resursa nu este activă și nu poate fi rezervată acum."
+            )
+        if request.start < now:
+            raise BusinessRuleError(
+                "INTERVAL_IN_PAST", "Intervalul a început deja; alege unul din viitor."
+            )
+        minutes = (request.end - request.start).total_seconds() / SECONDS_PER_MINUTE
+        if not rules.min_duration_minutes <= minutes <= rules.max_duration_minutes:
+            raise BusinessRuleError(
+                "DURATION_OUT_OF_RANGE",
+                f"Durata trebuie să fie între {format_minutes(rules.min_duration_minutes)} "
+                f"și {format_minutes(rules.max_duration_minutes)}.",
+            )
+
+    def _check_availability(
+        self, resource: Resource, rules: _Rules, request: ReservationCreateRequest
+    ) -> None:
+        if self._repository.overlaps_reservation(
+            resource.id, request.start, request.end
+        ) or self._repository.overlaps_maintenance(resource.id, request.start, request.end):
+            raise SlotUnavailableError(self._slot_taken(request))
+        pause = rules.break_between_minutes
+        if pause > 0 and self._repository.overlaps_reservation(
+            resource.id, request.start, request.end, margin_minutes=pause
+        ):
+            raise BusinessRuleError(
+                "BREAK_NOT_RESPECTED",
+                f"Între rezervări trebuie o pauză de cel puțin {format_minutes(pause)}.",
+            )
+
+    def _check_certification(
+        self, resource: Resource, rules: _Rules, request: ReservationCreateRequest, now: datetime
+    ) -> None:
+        required = rules.required_certification_level
+        if required is None:
+            return
+        # Certificarea trebuie să fie valabilă pe tot intervalul, deci și în ultima lui clipă
+        # (sfârșitul e exclus: un interval până la 00:00 se termină în ziua dinainte).
+        last_moment = max(request.end - timedelta(microseconds=1), now)
+        valid_on = last_moment.astimezone(LOCAL_TIMEZONE).date()
+        level = self._repository.certification_level(self._current_user_id, resource.id, valid_on)
+        if level is None or level < required:
+            has = "nu ai o certificare validă" if level is None else f"ai nivelul {level}"
+            raise BusinessRuleError(
+                "CERTIFICATION_MISSING",
+                f"Resursa cere certificarea de nivel {required}, iar tu {has}.",
+            )
+
+    def _check_project(self, project: Project, request: ReservationCreateRequest) -> None:
+        if not self._repository.is_team_member(project.team_id, self._current_user_id):
+            raise BusinessRuleError(
+                "NOT_PROJECT_MEMBER", "Nu faci parte din echipa acestui proiect."
+            )
+        # Ca în coloana calculată `hours`: orele cu două zecimale.
+        seconds = int((request.end - request.start).total_seconds())
+        hours = (Decimal(seconds) / SECONDS_PER_HOUR).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        remaining = self._repository.remaining_hours(project.id)
+        if hours > remaining:
+            raise BusinessRuleError(
+                "BUDGET_EXCEEDED",
+                f"Proiectul mai are {format_hours(remaining)} h din buget, "
+                f"iar cererea are {format_hours(hours)} h.",
+            )
+
+    @staticmethod
+    def _slot_taken(request: ReservationCreateRequest) -> str:
+        start = request.start.astimezone(LOCAL_TIMEZONE)
+        end = request.end.astimezone(LOCAL_TIMEZONE)
+        return f"Intervalul {start:%d.%m.%Y, %H:%M}-{end:%H:%M} nu mai este liber."
 
     def _approvers_to_notify(self, reservation: Reservation) -> list[int]:
         """Aprobatorii care au decis deja și cel a cărui decizie se aștepta.

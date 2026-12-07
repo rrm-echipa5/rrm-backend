@@ -1,13 +1,37 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, exists, func, literal, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.modules.certifications.models import Certification
+from app.modules.maintenance.models import MaintenanceBlock
 from app.modules.notifications.models import Notification
-from app.modules.reservations.models import Reservation
+from app.modules.projects.models import Project, TeamMember
+from app.modules.reservations.models import Reservation, ReservationStatus
+from app.modules.resources.models import Resource
 from app.modules.users.models import User
+
+# Rezervările care ocupă resursa (aceleași ca în constrângerea `reservations_no_overlap`).
+OCCUPYING_STATUSES = (
+    ReservationStatus.PENDING,
+    ReservationStatus.PENDING_ADMIN,
+    ReservationStatus.CONFIRMED,
+    ReservationStatus.IN_PROGRESS,
+)
+
+NO_OVERLAP_CONSTRAINT = "reservations_no_overlap"
+
+# Orele rămase din bugetul proiectului, după vederea `project_budgets`.
+REMAINING_HOURS_QUERY = text("SELECT remaining_hours FROM project_budgets WHERE id = :project_id")
+
+
+class OverlapError(Exception):
+    """Constrângerea `reservations_no_overlap` a respins rezervarea (cereri simultane)."""
+
 
 # Câmpurile după care se poate sorta lista „Rezervările mele” (`sort=câmp,asc|desc`).
 SORTABLE_COLUMNS = {
@@ -67,6 +91,93 @@ class ReservationRepository:
             .execution_options(populate_existing=True)
         )
         return self._session.scalars(statement).first()
+
+    def find_resource(self, resource_id: int) -> Resource | None:
+        """Întoarce resursa neștearsă cu id-ul dat, cu regulile ei, sau `None`."""
+        resource = self._session.get(Resource, resource_id)
+        return resource if resource is not None and resource.deleted_at is None else None
+
+    def find_project(self, project_id: int) -> Project | None:
+        """Întoarce proiectul cu id-ul dat, cu echipa lui, sau `None`."""
+        return self._session.get(Project, project_id)
+
+    def is_team_member(self, team_id: int, user_id: int) -> bool:
+        """Dacă utilizatorul face parte din echipă."""
+        statement = select(
+            exists().where(TeamMember.team_id == team_id, TeamMember.user_id == user_id)
+        )
+        return bool(self._session.scalar(statement))
+
+    def certification_level(self, user_id: int, resource_id: int, valid_on: date) -> int | None:
+        """Cel mai mare nivel de certificare nerevocată, valabilă în ziua dată, sau `None`."""
+        statement = select(func.max(Certification.level)).where(
+            Certification.user_id == user_id,
+            Certification.resource_id == resource_id,
+            Certification.revoked_at.is_(None),
+            (Certification.expires_at.is_(None)) | (Certification.expires_at >= valid_on),
+        )
+        return self._session.scalar(statement)
+
+    def remaining_hours(self, project_id: int) -> Decimal:
+        """Orele rămase din bugetul proiectului (rezervările confirmate, în curs și încheiate)."""
+        remaining = self._session.scalar(REMAINING_HOURS_QUERY, {"project_id": project_id})
+        return remaining if remaining is not None else Decimal(0)
+
+    def overlaps_reservation(
+        self, resource_id: int, start: datetime, end: datetime, margin_minutes: int = 0
+    ) -> bool:
+        """Dacă `[start, end)` atinge o rezervare care ocupă resursa.
+
+        Intervalul se lărgește cu `margin_minutes` în ambele părți: cu marja egală cu pauza, o
+        distanță exact egală cu pauza e permisă.
+        """
+        margin = timedelta(minutes=margin_minutes)
+        statement = select(
+            exists().where(
+                Reservation.resource_id == resource_id,
+                Reservation.status.in_(OCCUPYING_STATUSES),
+                Reservation.start_at < end + margin,
+                Reservation.end_at > start - margin,
+            )
+        )
+        return bool(self._session.scalar(statement))
+
+    def overlaps_maintenance(self, resource_id: int, start: datetime, end: datetime) -> bool:
+        """Dacă `[start, end)` se suprapune cu o mentenanță neanulată a resursei.
+
+        O mentenanță încheiată ține până la `ended_at`, iar una fără sfârșit, la nesfârșit.
+        """
+        maintenance_end = func.coalesce(
+            MaintenanceBlock.ended_at,
+            MaintenanceBlock.end_at,
+            literal("infinity").cast(MaintenanceBlock.end_at.type),
+        )
+        statement = select(
+            exists().where(
+                MaintenanceBlock.resource_id == resource_id,
+                MaintenanceBlock.status != "CANCELLED",
+                MaintenanceBlock.start_at < end,
+                maintenance_end > start,
+            )
+        )
+        return bool(self._session.scalar(statement))
+
+    def add_and_commit(self, reservation: Reservation) -> None:
+        """Salvează rezervarea nouă și o reîncarcă.
+
+        Raises:
+            OverlapError: O cerere simultană a ocupat între timp intervalul.
+        """
+        self._session.add(reservation)
+        try:
+            self._session.commit()
+        except IntegrityError as error:
+            self._session.rollback()
+            diag = getattr(error.orig, "diag", None)
+            if getattr(diag, "constraint_name", None) == NO_OVERLAP_CONSTRAINT:
+                raise OverlapError from error
+            raise
+        self._session.refresh(reservation)
 
     def add_notifications(self, notifications: Sequence[Notification]) -> None:
         """Adaugă notificările; se salvează la următorul commit."""
