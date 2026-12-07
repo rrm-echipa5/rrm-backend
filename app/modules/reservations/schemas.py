@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import Field, StringConstraints
+from pydantic import AwareDatetime, Field, StringConstraints
 
 from app.modules.reservations.models import ReservationStatus
 from app.modules.resources.schemas import ApiModel, ApprovalFlow, PageMeta, UserRef
@@ -83,6 +83,16 @@ class CancelReservationRequest(ApiModel):
     """Corpul opțional al anulării (`CancelReservationRequest`)."""
 
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+
+
+class ReservationCreateRequest(ApiModel):
+    """Cererea de rezervare (`ReservationCreateRequest`)."""
+
+    resource_id: Annotated[int, Field(ge=1)]
+    project_id: Annotated[int, Field(ge=1)]
+    start: AwareDatetime
+    end: AwareDatetime
+    purpose: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 
 
 class ReservationOut(ReservationSummary):

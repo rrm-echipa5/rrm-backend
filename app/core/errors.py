@@ -69,6 +69,8 @@ class ApiError(Exception):
         code: Codul stabil al erorii (de exemplu `NOT_FOUND`).
         detail: Mesajul pentru utilizator, în română.
         errors: Erorile pe câmpuri, doar pentru validare.
+        extra: Câmpuri în plus ale corpului, cu numele din `rrm-api.yaml`
+            (de exemplu `alternativeSlots`).
     """
 
     def __init__(
@@ -77,12 +79,14 @@ class ApiError(Exception):
         code: str,
         detail: str,
         errors: list[FieldError] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(detail)
         self.status = status
         self.code = code
         self.detail = detail
         self.errors = errors
+        self.extra = extra or {}
 
 
 class NotFoundError(ApiError):
@@ -104,6 +108,25 @@ class ConflictError(ApiError):
 
     def __init__(self, code: str, detail: str) -> None:
         super().__init__(HTTPStatus.CONFLICT, code, detail)
+
+
+class SlotUnavailableError(ApiError):
+    """Intervalul cerut e ocupat (409 `SLOT_UNAVAILABLE`, `SlotConflictProblem`).
+
+    Sloturile alternative vin cu KAN-74; până atunci lista e goală.
+    """
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(
+            HTTPStatus.CONFLICT, "SLOT_UNAVAILABLE", detail, extra={"alternativeSlots": []}
+        )
+
+
+class BusinessRuleError(ApiError):
+    """Cererea încalcă o regulă de business (422, cu codul regulii)."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(HTTPStatus.UNPROCESSABLE_ENTITY, code, detail)
 
 
 class ValidationFailedError(ApiError):
@@ -131,7 +154,7 @@ def problem_response(request: Request, error: ApiError) -> JSONResponse:
     )
     return JSONResponse(
         status_code=error.status.value,
-        content=problem.model_dump(mode="json", exclude_none=True),
+        content=problem.model_dump(mode="json", exclude_none=True) | error.extra,
         media_type=PROBLEM_MEDIA_TYPE,
     )
 
