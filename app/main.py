@@ -10,6 +10,7 @@ from app.core.errors import register_exception_handlers
 from app.db.session import get_session, is_database_available
 from app.modules.approvals.router import router as approvals_router
 from app.modules.auth.router import router as auth_router
+from app.modules.dashboard.router import router as dashboard_router
 from app.modules.reservations.router import router as reservations_router
 from app.modules.resources.router import router as resources_router
 from app.modules.settings.router import router as settings_router
@@ -54,6 +55,7 @@ def create_app() -> FastAPI:
 
     api_router.include_router(auth_router)
     api_router.include_router(users_router)
+    api_router.include_router(dashboard_router)
     api_router.include_router(user_admin_router)
     api_router.include_router(resources_router)
     api_router.include_router(reservations_router)
