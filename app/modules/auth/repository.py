@@ -1,3 +1,4 @@
+import uuid
 from datetime import datetime
 
 from sqlalchemy import func, select
@@ -33,7 +34,23 @@ class AuthRepository:
         )
         return found is not None
 
-    def add(self, entity: User | RefreshToken | TwoFactorChallenge) -> None:
+    def get_user(self, user_id: int) -> User | None:
+        """Utilizatorul cu identificatorul dat."""
+        return self.session.get(User, user_id)
+
+    def lock_challenge(self, challenge_id: uuid.UUID) -> TwoFactorChallenge | None:
+        """Cererea de cod, blocată până la finalul tranzacției (încercări simultane)."""
+        return self.session.scalar(
+            select(TwoFactorChallenge)
+            .where(TwoFactorChallenge.id == challenge_id)
+            .with_for_update()
+        )
+
+    def delete(self, entity: TwoFactorChallenge) -> None:
+        """Șterge un rând."""
+        self.session.delete(entity)
+
+    def add(self, entity: User | RefreshToken | TwoFactorChallenge | TrustedDevice) -> None:
         """Adaugă un rând nou sau marchează unul modificat pentru salvare."""
         self.session.add(entity)
 

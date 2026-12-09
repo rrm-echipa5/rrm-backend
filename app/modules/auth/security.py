@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import jwt
+import pyotp
 from pwdlib import PasswordHash
 
 # Argon2id cu parametrii recomandați de pwdlib; hash-urile din seed.sql au același format.
@@ -60,6 +61,14 @@ def create_access_token(
 def new_opaque_token() -> str:
     """Un token aleator (de reînnoire sau de dispozitiv), trimis clientului o singură dată."""
     return secrets.token_urlsafe(32)
+
+
+def verify_totp(secret: str, code: str, at: datetime) -> bool:
+    """Verifică un cod TOTP de 6 cifre (RFC 6238, pași de 30 de secunde).
+
+    Acceptă și codul din pasul anterior sau următor, pentru ceasuri ușor decalate.
+    """
+    return pyotp.TOTP(secret).verify(code, for_time=at, valid_window=1)
 
 
 def hash_token(token: str) -> str:
