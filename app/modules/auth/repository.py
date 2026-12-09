@@ -5,7 +5,6 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import RefreshToken, TrustedDevice, TwoFactorChallenge
-from app.modules.settings.models import AppSetting
 from app.modules.users.models import User
 
 
@@ -18,10 +17,6 @@ class AuthRepository:
     def find_user_by_email(self, email: str) -> User | None:
         """Utilizatorul cu e-mailul dat, fără să conteze majusculele."""
         return self.session.scalar(select(User).where(func.lower(User.email) == email.lower()))
-
-    def get_setting(self, key: str) -> object | None:
-        """Valoarea unei setări globale (`app_settings`) sau None dacă lipsește."""
-        return self.session.scalar(select(AppSetting.value).where(AppSetting.key == key))
 
     def is_trusted_device(self, user_id: int, token_hash: str, now: datetime) -> bool:
         """Dispozitivul a fost memorat pentru acest utilizator și memorarea nu a expirat."""
