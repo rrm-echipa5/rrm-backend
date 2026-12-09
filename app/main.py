@@ -11,6 +11,7 @@ from app.db.session import get_session, is_database_available
 from app.modules.auth.router import router as auth_router
 from app.modules.reservations.router import router as reservations_router
 from app.modules.resources.router import router as resources_router
+from app.modules.users.router import router as users_router
 
 
 class HealthStatus(BaseModel):
@@ -47,6 +48,7 @@ def create_app() -> FastAPI:
         return HealthStatus(status="ok", database="unavailable")
 
     api_router.include_router(auth_router)
+    api_router.include_router(users_router)
     api_router.include_router(resources_router)
     api_router.include_router(reservations_router)
     app.include_router(api_router)
