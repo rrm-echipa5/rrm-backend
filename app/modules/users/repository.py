@@ -177,3 +177,7 @@ class UserRepository:
         """Salvează modificările contului și reîncarcă `updated_at`."""
         self.session.flush()
         self.session.refresh(user)
+
+    def commit(self) -> None:
+        """Confirmă tranzacția: fără commit, sesiunea se închide cu rollback."""
+        self.session.commit()
