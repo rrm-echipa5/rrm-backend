@@ -1,9 +1,25 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 
-from sqlalchemy import RowMapping, Select, Text, cast, func, or_, select, text
+from sqlalchemy import (
+    Exists,
+    RowMapping,
+    Select,
+    Text,
+    cast,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.orm import Session
 
+from app.modules.maintenance.models import MaintenanceBlock
+from app.modules.reservations.models import Reservation
+from app.modules.reservations.repository import BLOCKING_RESERVATION_STATUSES
 from app.modules.resources.models import Resource, ResourceCategory
 from app.modules.users.models import User
 
@@ -66,6 +82,7 @@ class ResourceFilter:
 
     `tags` păstrează doar resursele care au toate tag-urile cerute, iar `administrator_id`
     doar resursele administrate de utilizatorul dat (filtrul `administeredByMe`).
+    `free_between` păstrează doar resursele libere în intervalul `[start, end)`.
     """
 
     category_id: int | None = None
@@ -73,6 +90,7 @@ class ResourceFilter:
     query: str | None = None
     tags: tuple[str, ...] = ()
     administrator_id: int | None = None
+    free_between: tuple[datetime, datetime] | None = None
     sort_field: str = "name"
     descending: bool = False
 
@@ -176,4 +194,42 @@ class ResourceRepository:
             statement = statement.where(
                 Resource.administrator_id == resource_filter.administrator_id
             )
+        if resource_filter.free_between is not None:
+            start, end = resource_filter.free_between
+            statement = statement.where(
+                ~_reservation_overlaps(start, end), ~_maintenance_overlaps(start, end)
+            )
         return statement
+
+
+def _reservation_overlaps(start: datetime, end: datetime) -> Exists:
+    """O rezervare care ocupă resursa atinge intervalul `[start, end)`.
+
+    Aceleași stări ca la crearea cererii (`POST /reservations`): în așteptare, confirmată sau
+    în curs.
+    """
+    return exists().where(
+        Reservation.resource_id == Resource.id,
+        Reservation.status.in_(BLOCKING_RESERVATION_STATUSES),
+        Reservation.start_at < end,
+        Reservation.end_at > start,
+    )
+
+
+def _maintenance_overlaps(start: datetime, end: datetime) -> Exists:
+    """O mentenanță neanulată a resursei atinge intervalul `[start, end)`.
+
+    Aceeași regulă ca la crearea cererii: una încheiată ține până la `ended_at`, iar una fără
+    sfârșit, la nesfârșit.
+    """
+    maintenance_end = func.coalesce(
+        MaintenanceBlock.ended_at,
+        MaintenanceBlock.end_at,
+        literal("infinity").cast(MaintenanceBlock.end_at.type),
+    )
+    return exists().where(
+        MaintenanceBlock.resource_id == Resource.id,
+        MaintenanceBlock.status != "CANCELLED",
+        MaintenanceBlock.start_at < end,
+        maintenance_end > start,
+    )
