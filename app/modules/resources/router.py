@@ -1,9 +1,10 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
+from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
 
-from app.core.errors import PROBLEM_MEDIA_TYPE, Problem
+from app.core.errors import PROBLEM_MEDIA_TYPE, FieldError, Problem, ValidationFailedError
 from app.db.session import get_session
 from app.modules.auth.dependencies import CurrentUser
 from app.modules.resources.repository import ResourceFilter, ResourceRepository
@@ -84,6 +85,46 @@ def list_resources(  # noqa: PLR0913 - parametrii de filtrare din rrm-api.yaml
         query=q.strip() if q else None,
         tags=tuple(dict.fromkeys(tag.strip() for tag in tags or () if tag.strip())),
         administrator_id=service.current_user_id if administered_by_me else None,
+        sort_field=sort_field,
+        descending=direction == "desc",
+    )
+    return service.list_resources(resource_filter, page, size)
+
+
+@router.get("/resources/available", responses=PROBLEM_RESPONSES)
+def search_available_resources(  # noqa: PLR0913 - parametrii de filtrare din rrm-api.yaml
+    service: Service,
+    start: Annotated[AwareDatetime, Query(description="Începutul intervalului (inclus).")],
+    end: Annotated[AwareDatetime, Query(description="Sfârșitul intervalului (exclus).")],
+    category_id: Annotated[int | None, Query(alias="categoryId", ge=1)] = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    tags: Annotated[list[str] | None, Query(alias="tag", max_length=20)] = None,
+    page: Annotated[int, Query(ge=0)] = 0,
+    size: Annotated[int, Query(ge=1, le=100)] = 20,
+    sort: Annotated[
+        str, Query(pattern=r"^(id|name|location|status|createdAt)(,(asc|desc))?$")
+    ] = "name,asc",
+) -> ResourceSummaryPage:
+    """Resursele active libere în `[start, end)`, cu filtrele catalogului.
+
+    O resursă e liberă dacă nu are în interval cereri în așteptare, rezervări confirmate sau
+    în curs ori mentenanță neanulată. Roluri: orice utilizator autentificat.
+    """
+    if end <= start:
+        raise ValidationFailedError(
+            [
+                FieldError(
+                    field="end", message="Sfârșitul intervalului trebuie să fie după început."
+                )
+            ]
+        )
+    sort_field, _, direction = sort.partition(",")
+    resource_filter = ResourceFilter(
+        category_id=category_id,
+        statuses=(ResourceStatus.ACTIVE,),
+        query=q.strip() if q else None,
+        tags=tuple(dict.fromkeys(tag.strip() for tag in tags or () if tag.strip())),
+        free_between=(start, end),
         sort_field=sort_field,
         descending=direction == "desc",
     )
