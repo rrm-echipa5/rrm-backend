@@ -19,14 +19,15 @@ from app.modules.reservations.schemas import (
 )
 from app.modules.reservations.service import ReservationService
 from app.modules.resources.router import PROBLEM_RESPONSES
+from app.modules.settings.store import SettingsStore
 
 router = APIRouter(tags=["Rezervări"])
 
 ReservationId = Annotated[int, Path(ge=1, description="Identificatorul rezervării.")]
 ResourceId = Annotated[int, Path(ge=1, description="Identificatorul resursei.")]
 
-# Cel mai lung interval pe care îl poate cere calendarul (`GET /resources/{id}/calendar`).
-MAX_CALENDAR_RANGE = timedelta(days=31)
+# Setarea cu cel mai lung interval al calendarului (`GET /resources/{id}/calendar`).
+MAX_RANGE_SETTING = "calendar.maxRangeDays"
 
 
 def get_reservation_service(
@@ -147,10 +148,12 @@ def get_resource_calendar(
     service: Service,
     start: Annotated[AwareDatetime, Query(description="Începutul intervalului (inclus).")],
     end: Annotated[AwareDatetime, Query(description="Sfârșitul intervalului (exclus).")],
+    session: Annotated[Session, Depends(get_session)],
 ) -> ResourceCalendar:
     """Intervalele ocupate ale resursei între `start` și `end`, cu regulile de utilizare.
 
-    Intervalele care nu apar sunt libere; intervalul cerut are cel mult 31 de zile.
+    Intervalele care nu apar sunt libere; intervalul cerut are cel mult `calendar.maxRangeDays`
+    zile (31 implicit).
     Roluri: orice utilizator autentificat.
     """
     if end <= start:
@@ -163,8 +166,13 @@ def get_resource_calendar(
         )
     # Durata se măsoară pe ora locală trimisă de client, ca o lună cu schimbarea orei
     # (de exemplu octombrie, +03:00 -> +02:00) să încapă în cele 31 de zile.
-    if end.replace(tzinfo=None) - start.replace(tzinfo=None) > MAX_CALENDAR_RANGE:
+    max_days = SettingsStore(session).positive_int(MAX_RANGE_SETTING)
+    if end.replace(tzinfo=None) - start.replace(tzinfo=None) > timedelta(days=max_days):
         raise ValidationFailedError(
-            [FieldError(field="end", message="Intervalul poate avea cel mult 31 de zile.")]
+            [
+                FieldError(
+                    field="end", message=f"Intervalul poate avea cel mult {max_days} de zile."
+                )
+            ]
         )
     return service.get_calendar(resource_id, start, end)

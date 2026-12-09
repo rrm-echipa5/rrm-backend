@@ -20,6 +20,7 @@ from app.modules.auth.security import (
     verify_password,
     verify_totp,
 )
+from app.modules.settings.store import SettingsStore
 from app.modules.users.models import User
 
 # Cât timp e valabil `challengeId` pentru `POST /auth/2fa/verify` (rrm-api.yaml).
@@ -197,8 +198,5 @@ class AuthService:
         return self.repository.is_trusted_device(user.id, hash_token(device_token), now)
 
     def _positive_int_setting(self, key: str, default: int) -> int:
-        """O setare globală numerică pozitivă, cu valoarea dată ca rezervă."""
-        value = self.repository.get_setting(key)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            return value
-        return default
+        """O setare numerică pozitivă (prin serviciul comun), cu valoarea dată ca rezervă."""
+        return SettingsStore(self.repository.session).positive_int(key, default)
