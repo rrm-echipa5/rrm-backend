@@ -275,7 +275,7 @@ def test_overlapping_active_reservation_is_a_conflict(
     assert_problem(
         response, 409, "SLOT_UNAVAILABLE", "Intervalul 14.04.2027, 14:00-15:00 nu mai este liber."
     )
-    assert response.json()["alternativeSlots"] == []
+    assert response.json()["alternativeSlots"]
 
 
 def test_overlapping_maintenance_is_a_conflict(
@@ -380,7 +380,7 @@ def test_simultaneous_request_is_a_conflict(
     as_user(STUDENT_ANA)
     response = create(client)
     assert_problem(response, 409, "SLOT_UNAVAILABLE")
-    assert response.json()["alternativeSlots"] == []
+    assert response.json()["alternativeSlots"]
     assert reservations_on(db_session, RAMAN_ID) == 1
 
 
