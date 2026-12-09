@@ -10,6 +10,9 @@ from app.modules.users.models import Role
 from app.modules.users.schemas import ProjectBudgetOut
 
 TeamName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=150)]
+ProjectTitle = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)
+]
 
 
 class TeamSummary(ApiModel):
@@ -60,3 +63,11 @@ class TeamMemberAddRequest(ApiModel):
     """Utilizatorul adăugat în echipă (`TeamMemberAddRequest`)."""
 
     user_id: Annotated[int, Field(ge=1)]
+
+
+class ProjectWriteRequest(ApiModel):
+    """Titlul și bugetul de ore ale unui proiect (`ProjectWriteRequest`)."""
+
+    title: ProjectTitle
+    # Coloana `projects.budget_hours` este `numeric(8, 2)`.
+    budget_hours: Annotated[float, Field(ge=0, le=999_999.99, allow_inf_nan=False)]

@@ -25,6 +25,15 @@ TEAM_PROJECTS_QUERY = text(
     """
 )
 
+# Bugetul unui singur proiect (activ sau nu), din aceeași vedere.
+PROJECT_BUDGET_QUERY = text(
+    """
+    SELECT b.id, b.title, b.team_id, b.budget_hours, b.used_hours, b.remaining_hours
+    FROM project_budgets b
+    WHERE b.id = :project_id
+    """
+)
+
 
 @dataclass(frozen=True)
 class TeamFilter:
@@ -119,6 +128,37 @@ class TeamRepository:
     def projects(self, team_id: int) -> Sequence[RowMapping]:
         """Proiectele active ale echipei, cu bugetul de ore."""
         return self.session.execute(TEAM_PROJECTS_QUERY, {"team_id": team_id}).mappings().all()
+
+    def project_budget(self, project_id: int) -> RowMapping | None:
+        """Bugetul de ore al proiectului (buget, ore consumate, ore rămase), sau `None`."""
+        return (
+            self.session.execute(PROJECT_BUDGET_QUERY, {"project_id": project_id})
+            .mappings()
+            .one_or_none()
+        )
+
+    def get_project(self, project_id: int, *, lock: bool = False) -> Project | None:
+        """Proiectul cu id-ul dat (blocat pentru modificare, dacă se cere), sau `None`."""
+        statement = select(Project).where(Project.id == project_id)
+        if lock:
+            # Doar rândul proiectului: echipa vine printr-un LEFT JOIN, care nu se poate bloca.
+            statement = statement.with_for_update(of=Project)
+        return self.session.scalars(statement).one_or_none()
+
+    def title_taken(self, team_id: int, title: str, except_project_id: int | None = None) -> bool:
+        """Echipa are deja un proiect cu acest titlu, indiferent de majuscule."""
+        statement = select(Project.id).where(
+            Project.team_id == team_id, func.lower(Project.title) == title.lower()
+        )
+        if except_project_id is not None:
+            statement = statement.where(Project.id != except_project_id)
+        return self.session.scalar(statement.limit(1)) is not None
+
+    def add_project(self, project: Project) -> Project:
+        """Salvează proiectul nou și îi completează id-ul."""
+        self.session.add(project)
+        self.session.flush()
+        return project
 
     def get_user(self, user_id: int) -> User | None:
         """Utilizatorul cu id-ul dat, sau `None`."""
