@@ -159,3 +159,19 @@ def test_retry_after_waits_for_the_longest_block(limiter: LoginLimiter) -> None:
         limiter.record_failure(MIHAI, None, T0 + timedelta(minutes=10))
 
     assert limiter.retry_after(MIHAI, "10.0.0.1", T0 + timedelta(minutes=11)) == 14 * 60
+
+
+def test_checking_does_not_keep_unknown_emails_in_memory(limiter: LoginLimiter) -> None:
+    for index in range(50):
+        limiter.retry_after(f"cont{index}@usv.ro", "10.0.0.1", T0)
+
+    assert limiter.tracked_keys() == 0
+
+
+def test_expired_failures_are_removed_from_memory(limiter: LoginLimiter) -> None:
+    limiter.record_failure(MIHAI, "10.0.0.1", T0)
+    assert limiter.tracked_keys() == 2
+
+    limiter.retry_after(MIHAI, "10.0.0.1", T0 + timedelta(minutes=15))
+
+    assert limiter.tracked_keys() == 0

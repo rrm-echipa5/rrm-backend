@@ -7,7 +7,7 @@ repornire golește contoarele, ceea ce e acceptabil pentru o limită de câteva 
 
 import math
 import threading
-from collections import defaultdict, deque
+from collections import deque
 from datetime import datetime, timedelta
 from functools import lru_cache
 
@@ -20,7 +20,7 @@ class LoginLimiter:
     def __init__(self, max_per_email: int, max_per_ip: int, window: timedelta) -> None:
         self._limits = {"email": max_per_email, "ip": max_per_ip}
         self._window = window
-        self._failures: defaultdict[tuple[str, str], deque[datetime]] = defaultdict(deque)
+        self._failures: dict[tuple[str, str], deque[datetime]] = {}
         self._lock = threading.Lock()
 
     def retry_after(self, email: str, ip: str | None, now: datetime) -> int | None:
@@ -29,7 +29,7 @@ class LoginLimiter:
         with self._lock:
             for key in self._keys(email, ip):
                 failures = self._recent(key, now)
-                if len(failures) >= self._limits[key[0]]:
+                if failures is not None and len(failures) >= self._limits[key[0]]:
                     # Se eliberează când iese din fereastră eșecul care a atins limita.
                     oldest = failures[len(failures) - self._limits[key[0]]]
                     waits.append((oldest + self._window - now).total_seconds())
@@ -39,7 +39,8 @@ class LoginLimiter:
         """Înregistrează un login greșit pentru e-mail și pentru IP."""
         with self._lock:
             for key in self._keys(email, ip):
-                self._recent(key, now).append(now)
+                self._recent(key, now)
+                self._failures.setdefault(key, deque()).append(now)
 
     def reset(self, email: str) -> None:
         """Șterge eșecurile e-mailului după un login reușit (IP-ul rămâne numărat)."""
@@ -57,11 +58,25 @@ class LoginLimiter:
             keys.append(("ip", ip))
         return keys
 
-    def _recent(self, key: tuple[str, str], now: datetime) -> deque[datetime]:
-        failures = self._failures[key]
+    def _recent(self, key: tuple[str, str], now: datetime) -> deque[datetime] | None:
+        """Eșecurile din fereastră pentru cheie; cheile fără eșecuri recente se șterg.
+
+        Citirea nu creează intrări, ca e-mailurile încercate o dată să nu rămână în memorie.
+        """
+        failures = self._failures.get(key)
+        if failures is None:
+            return None
         while failures and failures[0] <= now - self._window:
             failures.popleft()
+        if not failures:
+            del self._failures[key]
+            return None
         return failures
+
+    def tracked_keys(self) -> int:
+        """Câte e-mailuri și adrese IP au eșecuri păstrate (folosit în teste)."""
+        with self._lock:
+            return len(self._failures)
 
 
 @lru_cache
