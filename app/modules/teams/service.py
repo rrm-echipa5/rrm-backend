@@ -1,5 +1,7 @@
 from math import ceil
 
+from sqlalchemy import RowMapping
+
 from app.core.errors import (
     BusinessRuleError,
     ConflictError,
@@ -27,6 +29,18 @@ MEMBER_ROLES = (Role.STUDENT, Role.RESEARCHER)
 
 def _user_ref(user: User) -> UserRef:
     return UserRef(id=user.id, name=user.name, email=user.email)
+
+
+def project_budget(row: RowMapping, team: TeamRef) -> ProjectBudgetOut:
+    """Un rând din vederea `project_budgets` ca `ProjectBudget`."""
+    return ProjectBudgetOut(
+        id=row["id"],
+        title=row["title"],
+        team=team,
+        budget_hours=float(row["budget_hours"]),
+        used_hours=float(row["used_hours"]),
+        remaining_hours=float(row["remaining_hours"]),
+    )
 
 
 class TeamService:
@@ -204,16 +218,6 @@ class TeamService:
             name=team.name,
             coordinator=_user_ref(coordinator),
             members=[self._member(member, user, team) for member, user in members],
-            projects=[
-                ProjectBudgetOut(
-                    id=row["id"],
-                    title=row["title"],
-                    team=ref,
-                    budget_hours=float(row["budget_hours"]),
-                    used_hours=float(row["used_hours"]),
-                    remaining_hours=float(row["remaining_hours"]),
-                )
-                for row in self._repository.projects(team.id)
-            ],
+            projects=[project_budget(row, ref) for row in self._repository.projects(team.id)],
             created_at=team.created_at,
         )
