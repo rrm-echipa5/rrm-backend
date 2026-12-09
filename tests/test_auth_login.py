@@ -83,6 +83,8 @@ def test_access_token_contains_user_and_role_and_lasts_15_minutes(client: TestCl
     assert claims["sub"] == str(MIHAI_ID)
     assert claims["role"] == "RESOURCE_ADMIN"
     assert claims["exp"] - claims["iat"] == 15 * 60
+    # Sesiunea din token este token-ul de reînnoire salvat la login (KAN-66).
+    assert int(claims["sid"]) > 0
 
 
 def test_access_token_is_rejected_with_another_secret(client: TestClient) -> None:
@@ -100,7 +102,9 @@ def test_refresh_token_is_saved_only_as_hash(client: TestClient, db_session: Ses
     assert saved[0].token_hash == hash_token(refresh_token)
     assert saved[0].token_hash != refresh_token
     assert saved[0].revoked_at is None
-    assert saved[0].expires_at > datetime.now(UTC) + timedelta(days=6)
+    # Sesiunea expiră după 60 de minute fără activitate (KAN-66).
+    remaining = saved[0].expires_at - datetime.now(UTC)
+    assert timedelta(minutes=59) < remaining <= timedelta(minutes=60)
 
 
 def test_each_login_gets_a_new_refresh_token(client: TestClient) -> None:

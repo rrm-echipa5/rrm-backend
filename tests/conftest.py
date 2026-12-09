@@ -4,9 +4,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings, get_settings
 from app.db.session import get_engine, get_session
 from app.main import app
+from app.modules.auth.dependencies import AuthContext, get_auth_context
+from app.modules.users.models import User
+
+# Utilizatorul în numele căruia se fac cererile din teste: Mihai Ionescu (RESOURCE_ADMIN).
+DEFAULT_USER_ID = 4
 
 
 @pytest.fixture
@@ -25,14 +29,33 @@ def db_session() -> Iterator[Session]:
         connection.close()
 
 
+def authenticate(db_session: Session, user_id: int) -> None:
+    """Cererile clientului de test trec drept făcute de utilizatorul dat, fără token.
+
+    Verificarea reală a token-ului are testele ei (`tests/test_auth_session.py`, fixture-ul
+    `real_auth`); celelalte teste se ocupă doar de regulile modulului lor.
+    """
+
+    def override() -> AuthContext:
+        user = db_session.get(User, user_id)
+        assert user is not None
+        return AuthContext(user=user, session_id=0)
+
+    app.dependency_overrides[get_auth_context] = override
+
+
 @pytest.fixture
 def client(db_session: Session) -> Iterator[TestClient]:
-    """Client HTTP pentru API, legat de sesiunea tranzacțională a testului."""
+    """Client HTTP pentru API, legat de sesiunea tranzacțională a testului.
+
+    Cererile se fac în numele lui Mihai Ionescu (id 4); `as_user` schimbă utilizatorul.
+    """
 
     def override_session() -> Iterator[Session]:
         yield db_session
 
     app.dependency_overrides[get_session] = override_session
+    authenticate(db_session, DEFAULT_USER_ID)
     try:
         with TestClient(app) as test_client:
             yield test_client
@@ -41,11 +64,17 @@ def client(db_session: Session) -> Iterator[TestClient]:
 
 
 @pytest.fixture
-def as_user() -> Iterator[Callable[[int], None]]:
+def as_user(db_session: Session) -> Callable[[int], None]:
     """Face cererile în numele altui utilizator decât cel implicit (Mihai Ionescu, id 4)."""
 
     def switch(user_id: int) -> None:
-        app.dependency_overrides[get_settings] = lambda: Settings(demo_user_id=user_id)
+        authenticate(db_session, user_id)
 
-    yield switch
-    app.dependency_overrides.pop(get_settings, None)
+    return switch
+
+
+@pytest.fixture
+def real_auth(client: TestClient) -> TestClient:
+    """Clientul fără utilizatorul implicit: cererile trec prin verificarea reală a token-ului."""
+    app.dependency_overrides.pop(get_auth_context, None)
+    return client

@@ -16,17 +16,15 @@ class Settings(BaseSettings):
     api_prefix: str = "/api"
     database_url: str = "postgresql+psycopg://rrm:rrm@localhost:5432/rrm"
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
-    # Până la autentificare (KAN-64), cererile se fac în numele acestui utilizator.
-    # Implicit: Mihai Ionescu (RESOURCE_ADMIN) din datele de test.
-    demo_user_id: int = 4
     # Cheia de semnare a token-urilor JWT (HS256). Valoarea implicită e doar pentru dezvoltare
     # locală și teste; pe orice alt mediu se setează RRM_JWT_SECRET (cel puțin 32 de caractere).
     jwt_secret: str = "rrm-dev-secret-doar-pentru-dezvoltare-locala"  # noqa: S105
     jwt_algorithm: str = "HS256"
     # Durata token-ului de acces când lipsește setarea globală `auth.accessTokenMinutes`.
     access_token_minutes: int = 15
-    # Cât timp rămâne valabil un token de reînnoire (`POST /auth/refresh`, KAN-66).
-    refresh_token_days: int = 7
+    # Sesiunea expiră după atâtea minute fără activitate: fiecare `POST /auth/refresh` reușit
+    # emite un token de reînnoire nou, valabil încă atâtea minute (KAN-66).
+    refresh_token_minutes: int = 60
 
 
 @lru_cache

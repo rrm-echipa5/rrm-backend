@@ -114,6 +114,16 @@ class InvalidCredentialsError(ApiError):
         super().__init__(HTTPStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", detail)
 
 
+class TokenInvalidError(ApiError):
+    """Token lipsă, expirat, invalid sau sesiune închisă (401 `TOKEN_INVALID`).
+
+    Același mesaj în toate cazurile, ca răspunsul să nu spună ce anume nu e în regulă.
+    """
+
+    def __init__(self, detail: str = "Sesiunea a expirat. Autentifică-te din nou.") -> None:
+        super().__init__(HTTPStatus.UNAUTHORIZED, "TOKEN_INVALID", detail)
+
+
 class ConflictError(ApiError):
     """Starea curentă nu permite operația (409)."""
 

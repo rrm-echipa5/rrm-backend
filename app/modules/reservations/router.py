@@ -5,9 +5,9 @@ from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from pydantic import AwareDatetime, Field
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings, get_settings
 from app.core.errors import PROBLEM_MEDIA_TYPE, FieldError, Problem, ValidationFailedError
 from app.db.session import get_session
+from app.modules.auth.dependencies import CurrentUser
 from app.modules.reservations.models import ReservationStatus
 from app.modules.reservations.repository import ReservationFilter, ReservationRepository
 from app.modules.reservations.schemas import (
@@ -31,10 +31,10 @@ MAX_CALENDAR_RANGE = timedelta(days=31)
 
 def get_reservation_service(
     session: Annotated[Session, Depends(get_session)],
-    settings: Annotated[Settings, Depends(get_settings)],
+    user: CurrentUser,
 ) -> ReservationService:
-    """Construiește serviciul de rezervări pentru cererea curentă."""
-    return ReservationService(ReservationRepository(session), settings.demo_user_id)
+    """Serviciul de rezervări pentru utilizatorul autentificat (fără token valid: 401)."""
+    return ReservationService(ReservationRepository(session), user.id)
 
 
 Service = Annotated[ReservationService, Depends(get_reservation_service)]

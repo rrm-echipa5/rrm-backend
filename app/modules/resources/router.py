@@ -3,9 +3,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings, get_settings
 from app.core.errors import PROBLEM_MEDIA_TYPE, Problem
 from app.db.session import get_session
+from app.modules.auth.dependencies import CurrentUser
 from app.modules.resources.repository import ResourceFilter, ResourceRepository
 from app.modules.resources.schemas import (
     CertificationOut,
@@ -34,10 +34,10 @@ ResourceId = Annotated[int, Path(ge=1, description="Identificatorul resursei.")]
 
 def get_resource_service(
     session: Annotated[Session, Depends(get_session)],
-    settings: Annotated[Settings, Depends(get_settings)],
+    user: CurrentUser,
 ) -> ResourceService:
-    """Construiește serviciul de resurse pentru cererea curentă."""
-    return ResourceService(ResourceRepository(session), settings.demo_user_id)
+    """Serviciul de resurse pentru utilizatorul autentificat (fără token valid: 401)."""
+    return ResourceService(ResourceRepository(session), user.id)
 
 
 Service = Annotated[ResourceService, Depends(get_resource_service)]

@@ -2,7 +2,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from app.core.config import Settings
-from app.core.errors import InvalidCredentialsError
+from app.core.errors import InvalidCredentialsError, TokenInvalidError
 from app.modules.auth.models import RefreshToken, TrustedDevice, TwoFactorChallenge
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schemas import (
@@ -10,6 +10,7 @@ from app.modules.auth.schemas import (
     LoginRequest,
     LoginResult,
     LoginStatus,
+    RefreshRequest,
     TwoFactorVerifyRequest,
 )
 from app.modules.auth.security import (
@@ -105,27 +106,66 @@ class AuthService:
         self.repository.commit()
         return tokens
 
+    def refresh(self, request: RefreshRequest) -> AuthTokens:
+        """Token-uri noi pe baza token-ului de reînnoire; cel vechi nu mai poate fi folosit.
+
+        Fiecare reînnoire prelungește sesiunea cu `refresh_token_minutes` (60 de minute), deci
+        sesiunea expiră doar după o oră fără activitate.
+
+        Raises:
+            TokenInvalidError: Token necunoscut, deja folosit, retras la logout, expirat sau
+                contul a fost dezactivat.
+        """
+        now = datetime.now(UTC)
+        stored = self.repository.lock_refresh_token(hash_token(request.refresh_token))
+        if stored is None or stored.revoked_at is not None or stored.expires_at <= now:
+            raise TokenInvalidError
+        user = self.repository.get_user(stored.user_id)
+        if user is None or not user.is_active:
+            stored.revoked_at = now
+            self.repository.commit()
+            raise TokenInvalidError
+        stored.revoked_at = now
+        tokens = self.issue_tokens(user, now)
+        self.repository.commit()
+        return tokens
+
+    def logout(self, session_id: int) -> None:
+        """Închide sesiunea: retrage token-ul ei de reînnoire.
+
+        După logout, nici token-ul de reînnoire, nici cel de acces al sesiunii nu mai sunt
+        acceptate. Un logout repetat nu schimbă nimic.
+        """
+        stored = self.repository.get_refresh_token(session_id)
+        if stored is not None and stored.revoked_at is None:
+            stored.revoked_at = datetime.now(UTC)
+            self.repository.commit()
+
     def issue_tokens(self, user: User, now: datetime) -> AuthTokens:
-        """Creează token-ul de acces și salvează (ca hash) un token de reînnoire nou."""
+        """Salvează (ca hash) un token de reînnoire nou și creează token-ul de acces al sesiunii.
+
+        Token-ul de reînnoire e și sesiunea: id-ul lui intră în token-ul de acces (`sid`).
+        """
         minutes = self._positive_int_setting(
             ACCESS_TOKEN_MINUTES_SETTING, self.settings.access_token_minutes
         )
         lifetime = timedelta(minutes=minutes)
+        refresh_token = new_opaque_token()
+        stored = RefreshToken(
+            user_id=user.id,
+            token_hash=hash_token(refresh_token),
+            expires_at=now + timedelta(minutes=self.settings.refresh_token_minutes),
+        )
+        self.repository.add(stored)
+        self.repository.flush()
         access_token = create_access_token(
             user_id=user.id,
             role=user.role,
+            session_id=stored.id,
             issued_at=now,
             lifetime=lifetime,
             secret=self.settings.jwt_secret,
             algorithm=self.settings.jwt_algorithm,
-        )
-        refresh_token = new_opaque_token()
-        self.repository.add(
-            RefreshToken(
-                user_id=user.id,
-                token_hash=hash_token(refresh_token),
-                expires_at=now + timedelta(days=self.settings.refresh_token_days),
-            )
         )
         return AuthTokens(
             access_token=access_token,
