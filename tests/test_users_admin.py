@@ -342,3 +342,24 @@ def test_update_unknown_account_is_404(admin: TestClient) -> None:
 
 def test_only_system_admin_updates_accounts(client: TestClient) -> None:
     assert client.put(f"{USERS}/{IOANA}", json=account(IOANA)).status_code == 403
+
+
+# Salvarea în baza de date ---------------------------------------------------------------------
+# În teste, `rollback()` anulează doar ce serviciul nu a confirmat cu commit; fără commit, în
+# aplicație sesiunea se închide cu rollback, iar contul nu se mai găsește la cererea următoare.
+
+
+def test_created_account_is_committed(admin: TestClient, db_session: Session) -> None:
+    response = admin.post(USERS, json=NEW_USER)
+
+    db_session.rollback()
+    assert db_session.get(User, response.json()["id"]) is not None
+
+
+def test_account_changes_are_committed(admin: TestClient, db_session: Session) -> None:
+    admin.put(f"{USERS}/{ANA}", json=account(ANA, role="RESEARCHER", isActive=False))
+
+    db_session.rollback()
+    ana = db_session.get(User, ANA)
+    assert ana is not None
+    assert (ana.role, ana.is_active) == ("RESEARCHER", False)

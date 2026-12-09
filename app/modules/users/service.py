@@ -84,6 +84,7 @@ class UserAdminService:
                 password_hash=password_hash.hash(body.password),
             )
         )
+        self._repository.commit()
         return self._accounts([user])[0]
 
     def update_user(self, user_id: int, body: UserUpdateRequest) -> UserAccount:
@@ -120,6 +121,7 @@ class UserAdminService:
         if deactivates:
             self._repository.revoke_sessions(user.id, now)
         self._repository.touch(user)
+        self._repository.commit()
         return self._accounts([user])[0]
 
     def _find(self, user_id: int) -> User:
