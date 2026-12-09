@@ -1,6 +1,12 @@
 """Schemele JSON ale profilului utilizatorului curent, cu aceleași nume ca în `rrm-api.yaml`."""
 
-from app.modules.resources.schemas import ApiModel, UserRef
+from datetime import datetime
+from typing import Annotated
+
+from pydantic import Field, StringConstraints
+
+from app.modules.auth.schemas import EMAIL_PATTERN
+from app.modules.resources.schemas import ApiModel, PageMeta, UserRef
 from app.modules.users.models import Role
 
 
@@ -32,3 +38,47 @@ class ProjectBudgetOut(ApiModel):
     budget_hours: float
     used_hours: float
     remaining_hours: float
+
+
+class UserAccount(ApiModel):
+    """Contul unui utilizator, în ecranul „Utilizatori și roluri” (`UserAccount`)."""
+
+    id: int
+    name: str
+    email: str
+    role: Role
+    is_active: bool
+    # Doar pentru `SYSTEM_ADMIN`; pentru căutarea coordonatorilor și administratorilor e `null`.
+    two_factor_enabled: bool | None
+    teams: list[TeamRef]
+    created_at: datetime
+
+
+class UserAccountPage(ApiModel):
+    """O pagină de utilizatori (`UserAccountPage`)."""
+
+    content: list[UserAccount]
+    page: PageMeta
+
+
+class UserCreateRequest(ApiModel):
+    """Corpul `POST /users` (`UserCreateRequest`)."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=150)]
+    email: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=254, pattern=EMAIL_PATTERN)
+    ]
+    role: Role
+    # Aceeași limită de sus ca la login: evită hash-uri Argon2 pe texte foarte lungi.
+    password: str = Field(min_length=8, max_length=128)
+
+
+class UserUpdateRequest(ApiModel):
+    """Corpul `PUT /users/{userId}` (`UserUpdateRequest`)."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=150)]
+    email: Annotated[
+        str, StringConstraints(strip_whitespace=True, max_length=254, pattern=EMAIL_PATTERN)
+    ]
+    role: Role
+    is_active: bool
