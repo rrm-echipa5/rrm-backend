@@ -103,6 +103,19 @@ class ForbiddenError(ApiError):
         super().__init__(HTTPStatus.FORBIDDEN, "ACCESS_DENIED", detail)
 
 
+class InvalidCredentialsError(ApiError):
+    """E-mailul sau parola nu sunt corecte (401 `INVALID_CREDENTIALS`).
+
+    Mesajul este același pentru e-mail inexistent și parolă greșită, ca să nu se poată afla
+    ce conturi există.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            HTTPStatus.UNAUTHORIZED, "INVALID_CREDENTIALS", "E-mailul sau parola nu sunt corecte."
+        )
+
+
 class ConflictError(ApiError):
     """Starea curentă nu permite operația (409)."""
 

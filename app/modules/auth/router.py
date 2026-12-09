@@ -1,0 +1,46 @@
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, status
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings, get_settings
+from app.db.session import get_session
+from app.modules.auth.repository import AuthRepository
+from app.modules.auth.schemas import LoginRequest, LoginResult
+from app.modules.auth.service import AuthService
+from app.modules.resources.router import PROBLEM_RESPONSES
+
+router = APIRouter(prefix="/auth", tags=["Autentificare"])
+
+LOGIN_RESPONSES: dict[int | str, dict[str, object]] = {
+    status.HTTP_400_BAD_REQUEST: PROBLEM_RESPONSES[status.HTTP_400_BAD_REQUEST],
+    status.HTTP_401_UNAUTHORIZED: PROBLEM_RESPONSES[status.HTTP_400_BAD_REQUEST]
+    | {"description": "E-mailul sau parola nu sunt corecte (`INVALID_CREDENTIALS`)."},
+}
+
+
+def get_auth_service(
+    session: Annotated[Session, Depends(get_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AuthService:
+    """Construiește serviciul de autentificare pentru cererea curentă."""
+    return AuthService(AuthRepository(session), settings)
+
+
+Service = Annotated[AuthService, Depends(get_auth_service)]
+
+
+@router.post(
+    "/login",
+    responses=LOGIN_RESPONSES,
+    response_model_exclude_none=True,
+    response_model_by_alias=True,
+)
+def login(body: LoginRequest, service: Service) -> LoginResult:
+    """Autentificare cu e-mail și parolă (primul pas).
+
+    Dacă utilizatorul are verificarea în 2 pași activă și dispozitivul nu este memorat,
+    răspunsul are `status: TWO_FACTOR_REQUIRED` și un `challengeId` valabil 5 minute.
+    Altfel conține direct token-urile. Rol: public.
+    """
+    return service.login(body)
