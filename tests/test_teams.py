@@ -423,3 +423,14 @@ def test_removing_a_non_member_is_404(act_as: Callable[[int], TestClient]) -> No
 @pytest.mark.parametrize("user_id", [RADU, ANA, MIHAI])
 def test_others_cannot_remove_members(act_as: Callable[[int], TestClient], user_id: int) -> None:
     assert act_as(user_id).delete(f"{TEAMS}/{NANO}/members/{IOANA}").status_code == 403
+
+
+def test_created_team_is_committed(
+    act_as: Callable[[int], TestClient], db_session: Session
+) -> None:
+    # `rollback()` anulează doar ce serviciul nu a confirmat; fără commit, echipa s-ar pierde.
+    response = act_as(RADU).post(TEAMS, json={"name": "Grupul de Optică"})
+
+    db_session.rollback()
+    assert db_session.get(Team, response.json()["id"]) is not None
+    assert member_ids(db_session, response.json()["id"]) == {RADU}
