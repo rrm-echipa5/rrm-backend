@@ -305,3 +305,22 @@ def test_budget_is_rounded_half_up_to_cents(
     project = db_session.get(Project, response.json()["id"])
     assert project is not None
     assert project.budget_hours == Decimal(stored)
+
+
+def test_project_changes_are_committed(
+    act_as: Callable[[int], TestClient], db_session: Session
+) -> None:
+    # `rollback()` anulează doar ce serviciul nu a confirmat cu commit.
+    created = act_as(ANDREI).post(
+        f"/api/teams/{NANO}/projects", json={"title": "Proiect salvat", "budgetHours": 10}
+    )
+    act_as(ANDREI).put(
+        "/api/projects/1",
+        json={"title": "Nanostructuri pentru senzori de gaz", "budgetHours": 150},
+    )
+
+    db_session.rollback()
+    assert db_session.get(Project, created.json()["id"]) is not None
+    project = db_session.get(Project, 1)
+    assert project is not None
+    assert project.budget_hours == 150
