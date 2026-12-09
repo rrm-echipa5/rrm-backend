@@ -215,3 +215,13 @@ def test_login_uses_the_access_token_setting(admin: TestClient) -> None:
     )
 
     assert login.json()["tokens"]["expiresIn"] == 30 * 60
+
+
+def test_saved_setting_is_committed(admin: TestClient, db_session: Session) -> None:
+    # `rollback()` anulează doar ce serviciul nu a confirmat; fără commit, valoarea s-ar pierde.
+    admin.put(f"{SETTINGS}/calendar.maxRangeDays", json={"value": 14})
+
+    db_session.rollback()
+    row = db_session.get(AppSetting, "calendar.maxRangeDays")
+    assert row is not None
+    assert row.value == 14
