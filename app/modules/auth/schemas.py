@@ -30,6 +30,12 @@ class TwoFactorVerifyRequest(ApiModel):
     remember_device: bool = False
 
 
+class RefreshRequest(ApiModel):
+    """Corpul `POST /auth/refresh` (`RefreshRequest`)."""
+
+    refresh_token: str = Field(min_length=1, max_length=200)
+
+
 class LoginStatus(StrEnum):
     """Rezultatul primului pas al autentificării."""
 

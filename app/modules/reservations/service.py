@@ -97,11 +97,11 @@ def format_hours(hours: Decimal) -> str:
 class ReservationService:
     """Regulile de business pentru rezervările unui utilizator (KAN-77, KAN-78).
 
-    Până la autentificare (KAN-64), utilizatorul curent este cel din setarea
-    `RRM_DEMO_USER_ID`. Drepturile urmează `rrm-api.yaml`: lista proprie o văd `STUDENT` și
-    `RESEARCHER`, detaliile unei rezervări solicitantul, coordonatorul echipei proiectului,
-    administratorul resursei și `SYSTEM_ADMIN`, iar rezervarea o anulează doar solicitantul și
-    coordonatorul; altfel 403 `ACCESS_DENIED`.
+    Utilizatorul curent este cel din token-ul de acces (KAN-66). Drepturile urmează
+    `rrm-api.yaml`: lista proprie o văd `STUDENT` și `RESEARCHER`, detaliile unei rezervări
+    solicitantul, coordonatorul echipei proiectului, administratorul resursei și
+    `SYSTEM_ADMIN`, iar rezervarea o anulează doar solicitantul și coordonatorul; altfel 403
+    `ACCESS_DENIED`.
 
     Args:
         repository: Accesul la rezervările din baza de date.

@@ -46,6 +46,23 @@ class AuthRepository:
             .with_for_update()
         )
 
+    def lock_refresh_token(self, token_hash: str) -> RefreshToken | None:
+        """Token-ul de reînnoire cu hash-ul dat, blocat până la finalul tranzacției.
+
+        Blocarea împiedică două reînnoiri simultane cu același token.
+        """
+        return self.session.scalar(
+            select(RefreshToken).where(RefreshToken.token_hash == token_hash).with_for_update()
+        )
+
+    def get_refresh_token(self, token_id: int) -> RefreshToken | None:
+        """Token-ul de reînnoire (sesiunea) cu identificatorul dat."""
+        return self.session.get(RefreshToken, token_id)
+
+    def flush(self) -> None:
+        """Trimite modificările la baza de date, ca rândurile noi să primească id."""
+        self.session.flush()
+
     def delete(self, entity: TwoFactorChallenge) -> None:
         """Șterge un rând."""
         self.session.delete(entity)

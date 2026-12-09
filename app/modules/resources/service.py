@@ -33,11 +33,11 @@ CATALOG_EDITOR_ROLES = frozenset({Role.RESOURCE_ADMIN, Role.SYSTEM_ADMIN})
 class ResourceService:
     """Regulile de business pentru catalogul de resurse (aplicația inițială, KAN-124).
 
-    Până la autentificare (KAN-64), utilizatorul curent este cel din setarea
-    `RRM_DEMO_USER_ID`. Drepturile urmează `rrm-api.yaml`: adaugă resurse doar
-    `RESOURCE_ADMIN` și `SYSTEM_ADMIN`, modifică fișa administratorul resursei sau
-    `SYSTEM_ADMIN`, iar administratorul resursei îl schimbă și resursa o scoate din catalog
-    doar `SYSTEM_ADMIN`; altfel răspunsul este 403 `ACCESS_DENIED`.
+    Utilizatorul curent este cel din token-ul de acces (KAN-66). Drepturile urmează
+    `rrm-api.yaml`: adaugă resurse doar `RESOURCE_ADMIN` și `SYSTEM_ADMIN`, modifică fișa
+    administratorul resursei sau `SYSTEM_ADMIN`, iar administratorul resursei îl schimbă și
+    resursa o scoate din catalog doar `SYSTEM_ADMIN`; altfel răspunsul este 403
+    `ACCESS_DENIED`.
 
     Args:
         repository: Accesul la resursele din baza de date.

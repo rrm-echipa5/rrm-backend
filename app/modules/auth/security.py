@@ -39,19 +39,25 @@ def verify_password(password: str, stored_hash: str | None) -> PasswordCheck:
     return PasswordCheck(valid=valid, new_hash=new_hash)
 
 
-def create_access_token(
+def create_access_token(  # noqa: PLR0913 - toate argumentele sunt numite (keyword-only)
     *,
     user_id: int,
     role: str,
+    session_id: int,
     issued_at: datetime,
     lifetime: timedelta,
     secret: str,
     algorithm: str,
 ) -> str:
-    """Creează token-ul JWT de acces, cu identificatorul (`sub`) și rolul utilizatorului."""
+    """Creează token-ul JWT de acces: utilizatorul (`sub`), rolul și sesiunea (`sid`).
+
+    `sid` este id-ul token-ului de reînnoire al sesiunii; după logout sau reînnoire, sesiunea e
+    închisă și token-ul de acces nu mai e acceptat, chiar dacă nu a expirat (KAN-66).
+    """
     claims = {
         "sub": str(user_id),
         "role": role,
+        "sid": str(session_id),
         "iat": issued_at,
         "exp": issued_at + lifetime,
     }

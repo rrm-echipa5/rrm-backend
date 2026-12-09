@@ -44,14 +44,14 @@ npm ci
 npm run dev                          # http://localhost:5173
 ```
 
-Până la autentificare (KAN-64), toate cererile se fac în numele utilizatorului din `RRM_DEMO_USER_ID` (în `.env`). Pentru a vedea aplicația ca alt utilizator, se schimbă valoarea și se repornește backend-ul. Utilizatorii din datele de test (`db/seed.sql`):
+Toate endpoint-urile, în afară de `/api/health` și de cele de autentificare, cer antetul `Authorization: Bearer <token>`, cu token-ul primit la `POST /api/auth/login` (și `POST /api/auth/2fa/verify` pentru conturile cu verificare în 2 pași). În Swagger UI (`/api/docs`), token-ul se pune cu butonul „Authorize”. Toate conturile din datele de test (`db/seed.sql`) au parola `Test-RRM-2026!`; Elena, Andrei și Ana au verificarea în 2 pași, cu secretele TOTP din `seed.sql`:
 
 | Id | Nume | Rol | Ce se vede în aplicație |
 | --- | --- | --- | --- |
 | 1 | Elena Marin | `SYSTEM_ADMIN` | Poate modifica orice resursă și o poate scoate din catalog |
 | 2 | Andrei Rusu | `RESEARCHER` | Coordonează echipa 1; o rezervare confirmată pe microscopul SEM |
 | 3 | Ana Popescu | `STUDENT` | Rezervări în mai multe stări; certificată pentru SEM și Raman |
-| 4 | Mihai Ionescu | `RESOURCE_ADMIN` | Implicit; administrează SEM, TEM și Raman |
+| 4 | Mihai Ionescu | `RESOURCE_ADMIN` | Administrează SEM, TEM și Raman |
 | 5 | Ioana Dumitru | `STUDENT` | O cerere în așteptare; certificarea pentru TEM e revocată |
 | 6 | Radu Stan | `RESEARCHER` | Coordonează echipa 2 |
 | 7 | Vlad Popa | `RESOURCE_ADMIN` | Administrează clusterul HPC și sala de seminar |
