@@ -26,6 +26,11 @@ class MaintenanceRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
+    @property
+    def session(self) -> Session:
+        """Sesiunea cererii, pentru serviciile din aceeași tranzacție (rezervări, notificări)."""
+        return self._session
+
     def find_resource(self, resource_id: int, *, for_update: bool = False) -> Resource | None:
         """Resursa nestearsă; cu `for_update`, blocată până la commit.
 
@@ -41,6 +46,13 @@ class MaintenanceRepository:
     def find_user(self, user_id: int) -> User | None:
         """Utilizatorul cu id-ul dat sau `None`."""
         return self._session.get(User, user_id)
+
+    def find_block(self, resource_id: int, maintenance_id: int) -> MaintenanceBlock | None:
+        """Blocarea, doar dacă e a resursei date."""
+        statement = select(MaintenanceBlock).where(
+            MaintenanceBlock.id == maintenance_id, MaintenanceBlock.resource_id == resource_id
+        )
+        return self._session.scalars(statement).first()
 
     def find_overlapping_block(
         self,
@@ -85,3 +97,16 @@ class MaintenanceRepository:
             .order_by(Reservation.start_at)
         )
         return self._session.scalars(statement).unique().all()
+
+    def add(self, block: MaintenanceBlock) -> None:
+        """Adaugă blocarea și obține id-ul ei, înainte de anularea rezervărilor."""
+        self._session.add(block)
+        self._session.flush()
+
+    def flush(self) -> None:
+        """Trimite modificările în tranzacție, ca verificările următoare să le vadă."""
+        self._session.flush()
+
+    def commit(self) -> None:
+        """Salvează blocarea, rezervările anulate și notificările, într-o singură tranzacție."""
+        self._session.commit()
