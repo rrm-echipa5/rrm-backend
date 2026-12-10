@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     # Sesiunea expiră după atâtea minute fără activitate: fiecare `POST /auth/refresh` reușit
     # emite un token de reînnoire nou, valabil încă atâtea minute (KAN-66).
     refresh_token_minutes: int = 60
+    # Limitarea încercărilor de login greșite (KAN-228): după atâtea eșecuri în fereastra dată,
+    # pe același e-mail sau de pe aceeași adresă IP, login-ul răspunde 429 până se eliberează
+    # fereastra. Valorile sunt propunerea din tichet, de confirmat cu echipa.
+    login_max_failures_per_email: int = 5
+    login_max_failures_per_ip: int = 20
+    login_failure_window_minutes: int = 15
     # Serverul SMTP pentru notificările pe e-mail (KAN-112). Fără `RRM_SMTP_HOST`, e-mailurile
     # rămân netrimise în `notifications`, iar jobul de reîncercare nu pornește.
     smtp_host: str | None = None

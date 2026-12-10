@@ -2,7 +2,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from app.core.config import Settings
-from app.core.errors import InvalidCredentialsError, TokenInvalidError
+from app.core.errors import InvalidCredentialsError, TokenInvalidError, TooManyAttemptsError
+from app.modules.auth.limiter import LoginLimiter
 from app.modules.auth.models import RefreshToken, TrustedDevice, TwoFactorChallenge
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.schemas import (
@@ -37,21 +38,33 @@ DEFAULT_TRUSTED_DEVICE_DAYS = 5
 class AuthService:
     """Autentificarea: login cu e-mail și parolă, cu pasul 2 când e nevoie."""
 
-    def __init__(self, repository: AuthRepository, settings: Settings) -> None:
+    def __init__(
+        self, repository: AuthRepository, settings: Settings, limiter: LoginLimiter
+    ) -> None:
         self.repository = repository
         self.settings = settings
+        self.limiter = limiter
 
-    def login(self, request: LoginRequest) -> LoginResult:
+    def login(self, request: LoginRequest, client_ip: str | None = None) -> LoginResult:
         """Verifică e-mailul și parola și întoarce token-urile sau cererea pentru codul din 2 pași.
 
+        După prea multe încercări greșite pe același e-mail sau de pe aceeași adresă IP, cererea
+        e refuzată înainte de verificarea parolei, ca o parolă ghicită să nu mai fie acceptată.
+
         Raises:
+            TooManyAttemptsError: S-a atins limita de încercări greșite (KAN-228).
             InvalidCredentialsError: E-mailul nu există, contul e dezactivat sau parola e greșită.
         """
         now = datetime.now(UTC)
+        wait = self.limiter.retry_after(request.email, client_ip, now)
+        if wait is not None:
+            raise TooManyAttemptsError(wait)
         user = self.repository.find_user_by_email(request.email)
         check = verify_password(request.password, user.password_hash if user else None)
         if user is None or not check.valid or not user.is_active:
+            self.limiter.record_failure(request.email, client_ip, now)
             raise InvalidCredentialsError
+        self.limiter.reset(request.email)
         if check.new_hash is not None:
             user.password_hash = check.new_hash
             self.repository.add(user)
