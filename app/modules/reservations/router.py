@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
@@ -15,6 +15,7 @@ from app.modules.reservations.schemas import (
     AlternativeSlot,
     CancelReservationRequest,
     CheckInRequest,
+    LabCalendar,
     ReservationCreateRequest,
     ReservationOut,
     ReservationSummaryPage,
@@ -209,19 +210,11 @@ def check_out(reservation_id: ReservationId, service: Service) -> ReservationOut
     return service.check_out(reservation_id)
 
 
-@router.get("/resources/{resource_id}/calendar", responses=PROBLEM_RESPONSES)
-def get_resource_calendar(
-    resource_id: ResourceId,
-    service: Service,
-    start: Annotated[AwareDatetime, Query(description="Începutul intervalului (inclus).")],
-    end: Annotated[AwareDatetime, Query(description="Sfârșitul intervalului (exclus).")],
-    session: Annotated[Session, Depends(get_session)],
-) -> ResourceCalendar:
-    """Intervalele ocupate ale resursei între `start` și `end`, cu regulile de utilizare.
+def check_calendar_range(start: datetime, end: datetime, session: Session) -> None:
+    """Intervalul unui calendar: sfârșitul după început și cel mult `calendar.maxRangeDays` zile.
 
-    Intervalele care nu apar sunt libere; intervalul cerut are cel mult `calendar.maxRangeDays`
-    zile (31 implicit).
-    Roluri: orice utilizator autentificat.
+    Raises:
+        ValidationFailedError: Intervalul e invalid sau prea lung (400 pe `end`).
     """
     if end <= start:
         raise ValidationFailedError(
@@ -242,4 +235,49 @@ def get_resource_calendar(
                 )
             ]
         )
+
+
+@router.get("/resources/{resource_id}/calendar", responses=PROBLEM_RESPONSES)
+def get_resource_calendar(
+    resource_id: ResourceId,
+    service: Service,
+    start: Annotated[AwareDatetime, Query(description="Începutul intervalului (inclus).")],
+    end: Annotated[AwareDatetime, Query(description="Sfârșitul intervalului (exclus).")],
+    session: Annotated[Session, Depends(get_session)],
+) -> ResourceCalendar:
+    """Intervalele ocupate ale resursei între `start` și `end`, cu regulile de utilizare.
+
+    Intervalele care nu apar sunt libere; intervalul cerut are cel mult `calendar.maxRangeDays`
+    zile (31 implicit).
+    Roluri: orice utilizator autentificat.
+    """
+    check_calendar_range(start, end, session)
     return service.get_calendar(resource_id, start, end)
+
+
+@router.get("/calendar", responses=PROBLEM_RESPONSES)
+def get_lab_calendar(
+    service: Service,
+    location: Annotated[
+        str,
+        Query(
+            min_length=1,
+            max_length=200,
+            description="Începutul locației, de exemplu „Corp C” (fără majuscule obligatorii).",
+        ),
+    ],
+    start: Annotated[AwareDatetime, Query(alias="from", description="Începutul (inclus).")],
+    end: Annotated[AwareDatetime, Query(alias="to", description="Sfârșitul (exclus).")],
+    session: Annotated[Session, Depends(get_session)],
+    category_id: Annotated[int | None, Query(alias="categoryId", ge=1)] = None,
+) -> LabCalendar:
+    """Calendarul consolidat al resurselor dintr-un laborator, una lângă alta (KAN-224).
+
+    Pentru fiecare resursă din locație (fără cele defecte), aceleași intervale ca
+    `GET /resources/{resourceId}/calendar`. Intervalul are cel mult `calendar.maxRangeDays` zile.
+    Roluri: orice utilizator autentificat.
+    """
+    if not location.strip():
+        raise ValidationFailedError([FieldError(field="location", message="Alege locația.")])
+    check_calendar_range(start, end, session)
+    return service.get_lab_calendar(location.strip(), category_id, start, end)
