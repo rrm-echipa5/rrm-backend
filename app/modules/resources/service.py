@@ -10,6 +10,7 @@ from app.core.errors import (
     NotFoundError,
     ValidationFailedError,
 )
+from app.modules.resources.file_service import to_file_out
 from app.modules.resources.models import Resource, UsageRule
 from app.modules.resources.repository import ResourceFilter, ResourceRepository
 from app.modules.resources.schemas import (
@@ -204,6 +205,7 @@ class ResourceService:
 
     def _to_detail(self, resource: Resource) -> ResourceDetail:
         detail = ResourceDetail.model_validate(resource)
+        detail.files = [to_file_out(file) for file in self._repository.list_files(resource.id)]
         detail.user_certified = resource.id in self._repository.certified_resource_ids(
             self._current_user_id, [resource.id]
         )
