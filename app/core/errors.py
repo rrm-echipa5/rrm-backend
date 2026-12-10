@@ -71,6 +71,7 @@ class ApiError(Exception):
         errors: Erorile pe câmpuri, doar pentru validare.
         extra: Câmpuri în plus ale corpului, cu numele din `rrm-api.yaml`
             (de exemplu `alternativeSlots`).
+        headers: Antete HTTP în plus (de exemplu `Retry-After`).
     """
 
     def __init__(
@@ -80,6 +81,7 @@ class ApiError(Exception):
         detail: str,
         errors: list[FieldError] | None = None,
         extra: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         super().__init__(detail)
         self.status = status
@@ -87,6 +89,7 @@ class ApiError(Exception):
         self.detail = detail
         self.errors = errors
         self.extra = extra or {}
+        self.headers = headers
 
 
 class NotFoundError(ApiError):
@@ -124,6 +127,22 @@ class TokenInvalidError(ApiError):
         super().__init__(HTTPStatus.UNAUTHORIZED, "TOKEN_INVALID", detail)
 
 
+class TooManyAttemptsError(ApiError):
+    """Prea multe încercări de autentificare greșite (429 `TOO_MANY_ATTEMPTS`, KAN-228).
+
+    Același mesaj pentru conturile existente și pentru cele inexistente; `Retry-After` spune
+    după câte secunde se poate încerca din nou.
+    """
+
+    def __init__(self, retry_after_seconds: int) -> None:
+        super().__init__(
+            HTTPStatus.TOO_MANY_REQUESTS,
+            "TOO_MANY_ATTEMPTS",
+            "Prea multe încercări de autentificare. Încearcă din nou mai târziu.",
+            headers={"Retry-After": str(retry_after_seconds)},
+        )
+
+
 class ConflictError(ApiError):
     """Starea curentă nu permite operația (409)."""
 
@@ -134,12 +153,17 @@ class ConflictError(ApiError):
 class SlotUnavailableError(ApiError):
     """Intervalul cerut e ocupat (409 `SLOT_UNAVAILABLE`, `SlotConflictProblem`).
 
-    Sloturile alternative vin cu KAN-74; până atunci lista e goală.
+    Args:
+        detail: Mesajul pentru utilizator.
+        alternative_slots: Sloturile libere propuse, deja în forma JSON (`AlternativeSlot`).
     """
 
-    def __init__(self, detail: str) -> None:
+    def __init__(self, detail: str, alternative_slots: list[dict[str, Any]] | None = None) -> None:
         super().__init__(
-            HTTPStatus.CONFLICT, "SLOT_UNAVAILABLE", detail, extra={"alternativeSlots": []}
+            HTTPStatus.CONFLICT,
+            "SLOT_UNAVAILABLE",
+            detail,
+            extra={"alternativeSlots": alternative_slots or []},
         )
 
 
@@ -177,6 +201,7 @@ def problem_response(request: Request, error: ApiError) -> JSONResponse:
         status_code=error.status.value,
         content=problem.model_dump(mode="json", exclude_none=True) | error.extra,
         media_type=PROBLEM_MEDIA_TYPE,
+        headers=error.headers,
     )
 
 

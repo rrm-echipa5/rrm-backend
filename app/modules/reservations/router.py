@@ -8,9 +8,11 @@ from sqlalchemy.orm import Session
 from app.core.errors import PROBLEM_MEDIA_TYPE, FieldError, Problem, ValidationFailedError
 from app.db.session import get_session
 from app.modules.auth.dependencies import CurrentUser
+from app.modules.notifications.service import NotificationService, get_notification_service
 from app.modules.reservations.models import ReservationStatus
 from app.modules.reservations.repository import ReservationFilter, ReservationRepository
 from app.modules.reservations.schemas import (
+    AlternativeSlot,
     CancelReservationRequest,
     ReservationCreateRequest,
     ReservationOut,
@@ -33,9 +35,10 @@ MAX_RANGE_SETTING = "calendar.maxRangeDays"
 def get_reservation_service(
     session: Annotated[Session, Depends(get_session)],
     user: CurrentUser,
+    notifications: Annotated[NotificationService, Depends(get_notification_service)],
 ) -> ReservationService:
     """Serviciul de rezervări pentru utilizatorul autentificat (fără token valid: 401)."""
-    return ReservationService(ReservationRepository(session), user.id)
+    return ReservationService(ReservationRepository(session), user.id, notifications)
 
 
 Service = Annotated[ReservationService, Depends(get_reservation_service)]
@@ -117,6 +120,34 @@ def create_reservation(
         request.url_for("get_reservation", reservation_id=reservation.id)
     )
     return reservation
+
+
+@router.get("/reservations/alternative-slots", responses=PROBLEM_RESPONSES)
+def list_alternative_slots(
+    service: Service,
+    resource_id: Annotated[int, Query(alias="resourceId", ge=1)],
+    start: Annotated[AwareDatetime, Query(description="Începutul intervalului cerut.")],
+    end: Annotated[AwareDatetime, Query(description="Sfârșitul intervalului cerut.")],
+    include_similar: Annotated[bool, Query(alias="includeSimilar")] = True,
+    limit: Annotated[int, Query(ge=1, le=20)] = 5,
+) -> list[AlternativeSlot]:
+    """Sloturi libere de aceeași durată, cele mai apropiate de intervalul cerut.
+
+    Pentru aceeași resursă și, cu `includeSimilar`, pentru resursele din aceeași categorie;
+    aceleași sloturi apar în răspunsul 409 de la `POST /reservations`.
+    Roluri: `STUDENT`, `RESEARCHER`.
+    """
+    if end <= start:
+        raise ValidationFailedError(
+            [
+                FieldError(
+                    field="end", message="Sfârșitul intervalului trebuie să fie după început."
+                )
+            ]
+        )
+    return service.list_alternative_slots(
+        resource_id, start, end, include_similar=include_similar, limit=limit
+    )
 
 
 @router.get("/reservations/{reservation_id}", responses=PROBLEM_RESPONSES)

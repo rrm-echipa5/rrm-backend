@@ -110,6 +110,15 @@ class ReservationOut(ReservationSummary):
     approvals: list[ApprovalOut]
 
 
+class AlternativeSlot(ApiModel):
+    """Un interval liber de aceeași durată cu cel cerut (`AlternativeSlot`)."""
+
+    resource: ResourceRef
+    start: datetime
+    end: datetime
+    same_resource: bool
+
+
 class CalendarEntryType(StrEnum):
     """Ce ocupă un interval din calendar; `PENDING` include și `PENDING_ADMIN`."""
 

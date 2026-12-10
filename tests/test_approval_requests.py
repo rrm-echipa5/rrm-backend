@@ -300,6 +300,28 @@ def test_each_failed_check_blocks_the_approval(
     assert checks["blockingCodes"] == [code]
 
 
+def test_certification_must_be_valid_until_the_end_of_the_reservation(
+    client: TestClient, db_session: Session, as_user: Callable[[int], None]
+) -> None:
+    db_session.execute(
+        text(
+            "UPDATE certifications SET expires_at = '2027-03-01'"
+            " WHERE user_id = 3 AND resource_id = 12"
+        )
+    )
+    on_expiry_day = add_pending(db_session, day=0)
+    after_expiry = add_pending(db_session, day=1)
+    as_user(COORDINATOR_ANDREI)
+
+    valid = client.get(f"{URL}/{on_expiry_day}").json()["checks"]
+    expired = client.get(f"{URL}/{after_expiry}").json()["checks"]
+
+    assert valid["certificationValid"] is True
+    assert expired["certificationValid"] is False
+    assert expired["requesterCertificationLevel"] is None
+    assert expired["blockingCodes"] == ["CERTIFICATION_MISSING"]
+
+
 def test_budget_check_reports_remaining_hours_before_the_request(
     client: TestClient, db_session: Session
 ) -> None:

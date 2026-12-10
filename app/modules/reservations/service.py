@@ -1,6 +1,6 @@
 import math
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
@@ -12,6 +12,7 @@ from app.core.errors import (
     SlotUnavailableError,
 )
 from app.modules.notifications.models import Notification, NotificationChannel, NotificationType
+from app.modules.notifications.service import NotificationService
 from app.modules.projects.models import Project
 from app.modules.reservations.models import Reservation, ReservationStatus
 from app.modules.reservations.repository import (
@@ -20,6 +21,7 @@ from app.modules.reservations.repository import (
     ReservationRepository,
 )
 from app.modules.reservations.schemas import (
+    AlternativeSlot,
     CalendarEntry,
     CalendarEntryType,
     Cancellation,
@@ -38,7 +40,7 @@ from app.modules.resources.models import (
     DEFAULT_MIN_DURATION_MINUTES,
     Resource,
 )
-from app.modules.resources.schemas import ApprovalFlow, PageMeta, UserRef
+from app.modules.resources.schemas import ApprovalFlow, PageMeta, ResourceStatus, UserRef
 from app.modules.users.models import Role
 
 # Rolurile care au rezervări proprii (`GET /users/me/reservations` din rrm-api.yaml).
@@ -55,6 +57,12 @@ LOCAL_TIMEZONE = ZoneInfo("Europe/Bucharest")
 SECONDS_PER_MINUTE = 60
 MINUTES_PER_HOUR = 60
 SECONDS_PER_HOUR = 3600
+
+# Căutarea sloturilor alternative (KAN-74): pasul, fereastra din jurul intervalului cerut și
+# numărul implicit de sloturi.
+SLOT_STEP = timedelta(minutes=15)
+SLOT_SEARCH_WINDOW = timedelta(days=7)
+DEFAULT_ALTERNATIVE_SLOTS = 5
 
 
 @dataclass(frozen=True)
@@ -79,6 +87,23 @@ class _Rules:
             check_in_deadline_minutes=rule.check_in_deadline_minutes,
             required_certification_level=rule.required_certification_level,
         )
+
+
+def _last_day(end: datetime, now: datetime) -> date:
+    """Ziua în care o certificare trebuie să fie încă valabilă pentru un interval până la `end`.
+
+    Certificarea trebuie să fie valabilă pe tot intervalul, deci și în ultima lui clipă
+    (sfârșitul e exclus: un interval până la 00:00 se termină în ziua dinainte).
+    """
+    last_moment = max(end - timedelta(microseconds=1), now)
+    return last_moment.astimezone(LOCAL_TIMEZONE).date()
+
+
+def _interval(start: datetime, end: datetime) -> str:
+    """Intervalul în ora României, ca în mesaje: `11.11.2026, 14:00-15:30`."""
+    local_start = start.astimezone(LOCAL_TIMEZONE)
+    local_end = end.astimezone(LOCAL_TIMEZONE)
+    return f"{local_start:%d.%m.%Y, %H:%M}-{local_end:%H:%M}"
 
 
 def format_minutes(minutes: int) -> str:
@@ -106,11 +131,19 @@ class ReservationService:
     Args:
         repository: Accesul la rezervările din baza de date.
         current_user_id: Id-ul utilizatorului care face cererea.
+        notifications: Notification Service pentru coordonator (KAN-75); fără el, crearea
+            unei cereri nu trimite notificări.
     """
 
-    def __init__(self, repository: ReservationRepository, current_user_id: int) -> None:
+    def __init__(
+        self,
+        repository: ReservationRepository,
+        current_user_id: int,
+        notifications: NotificationService | None = None,
+    ) -> None:
         self._repository = repository
         self._current_user_id = current_user_id
+        self._notifications = notifications
         self._current_role: Role | None = None
 
     @property
@@ -173,6 +206,123 @@ class ReservationService:
             entries=entries,
         )
 
+    def list_alternative_slots(
+        self,
+        resource_id: int,
+        start: datetime,
+        end: datetime,
+        *,
+        include_similar: bool = True,
+        limit: int = DEFAULT_ALTERNATIVE_SLOTS,
+    ) -> list[AlternativeSlot]:
+        """Sloturile libere de aceeași durată, cele mai apropiate de `[start, end)` (KAN-74)."""
+        if self._role() not in REQUESTER_ROLES:
+            raise ForbiddenError("Doar studenții și cercetătorii pot solicita rezervări.")
+        resource = self._repository.find_resource(resource_id)
+        if resource is None:
+            raise NotFoundError(f"Resursa {resource_id} nu există.")
+        return self._alternative_slots(
+            resource, start, end, include_similar=include_similar, limit=limit
+        )
+
+    def _alternative_slots(
+        self,
+        resource: Resource,
+        start: datetime,
+        end: datetime,
+        *,
+        include_similar: bool = True,
+        limit: int = DEFAULT_ALTERNATIVE_SLOTS,
+    ) -> list[AlternativeSlot]:
+        """Caută din 15 în 15 minute, până la 7 zile înainte și după `start`, doar în viitor.
+
+        Un slot e liber dacă resursa e activă, durata e în limitele ei și intervalul nu atinge
+        o rezervare activă (cu pauza resursei) sau o mentenanță neanulată, ca la crearea
+        cererii. Resursele se alternează (cel mai apropiat slot al fiecăreia, apoi al doilea),
+        ca o resursă similară liberă să nu ascundă sloturile resursei cerute; în cadrul unei
+        runde, ordinea e apropierea de `start`, aceeași resursă, începutul mai devreme.
+        """
+        duration = end - start
+        minutes = duration.total_seconds() / SECONDS_PER_MINUTE
+        candidates = [resource] if resource.status == ResourceStatus.ACTIVE else []
+        if include_similar:
+            candidates += [
+                similar
+                for similar in self._repository.find_similar_resources(resource)
+                if self._is_certified_for(similar, end)
+            ]
+        rules = {candidate.id: _Rules.of(candidate) for candidate in candidates}
+        candidates = [
+            candidate
+            for candidate in candidates
+            if rules[candidate.id].min_duration_minutes
+            <= minutes
+            <= rules[candidate.id].max_duration_minutes
+        ]
+        if not candidates:
+            return []
+        now = datetime.now(UTC)
+        margin = timedelta(
+            minutes=max(rules[candidate.id].break_between_minutes for candidate in candidates)
+        )
+        busy = self._repository.busy_intervals(
+            [candidate.id for candidate in candidates],
+            start - SLOT_SEARCH_WINDOW - margin,
+            end + SLOT_SEARCH_WINDOW + margin,
+        )
+        steps = SLOT_SEARCH_WINDOW // SLOT_STEP
+        offsets = sorted(range(-steps, steps + 1), key=lambda step: (abs(step), step))
+        found: list[tuple[int, int, bool, int, int, AlternativeSlot]] = []
+        for candidate in candidates:
+            pause = timedelta(minutes=rules[candidate.id].break_between_minutes)
+            blocked = [
+                (busy_start - pause, busy_end + pause)
+                if is_reservation
+                else (busy_start, busy_end)
+                for busy_start, busy_end, is_reservation in busy[candidate.id]
+            ]
+            same_resource = candidate.id == resource.id
+            found_here = 0
+            for step in offsets:
+                slot_start = start + step * SLOT_STEP
+                slot_end = slot_start + duration
+                if slot_start < now or any(
+                    busy_start < slot_end and busy_end > slot_start
+                    for busy_start, busy_end in blocked
+                ):
+                    continue
+                slot = AlternativeSlot(
+                    resource=ResourceRef.model_validate(candidate),
+                    start=slot_start,
+                    end=slot_end,
+                    same_resource=same_resource,
+                )
+                found.append((found_here, abs(step), not same_resource, step, candidate.id, slot))
+                found_here += 1
+                if found_here == limit:
+                    break
+        found.sort(key=lambda item: item[:5])
+        return [item[5] for item in found[:limit]]
+
+    def _is_certified_for(self, resource: Resource, end: datetime) -> bool:
+        """Dacă utilizatorul curent are certificarea cerută de resursă, valabilă până la `end`."""
+        required = _Rules.of(resource).required_certification_level
+        if required is None:
+            return True
+        valid_on = _last_day(end, datetime.now(UTC))
+        level = self._repository.certification_level(self._current_user_id, resource.id, valid_on)
+        return level is not None and level >= required
+
+    def _slot_conflict(
+        self, resource: Resource, request: ReservationCreateRequest
+    ) -> SlotUnavailableError:
+        """Eroarea 409 pentru intervalul ocupat, cu sloturile alternative."""
+        slots = self._alternative_slots(resource, request.start, request.end)
+        return SlotUnavailableError(
+            self._slot_taken(request),
+            [slot.model_dump(mode="json", by_alias=True) for slot in slots],
+        )
+
     def _reservation_entry(self, reservation: Reservation) -> CalendarEntry:
         own = self._is_requester(reservation)
         if reservation.status == ReservationStatus.PENDING_ADMIN:
@@ -232,7 +382,7 @@ class ReservationService:
         """
         if self._role() not in REQUESTER_ROLES:
             raise ForbiddenError("Doar studenții și cercetătorii pot solicita rezervări.")
-        resource = self._repository.find_resource(request.resource_id)
+        resource = self._repository.find_resource(request.resource_id, for_update=True)
         if resource is None:
             raise NotFoundError(f"Resursa {request.resource_id} nu există.")
         project = self._repository.find_project(request.project_id)
@@ -243,9 +393,15 @@ class ReservationService:
         self._check_resource_and_duration(resource, rules, request, now)
         self._check_availability(resource, rules, request)
         self._check_certification(resource, rules, request, now)
-        self._check_project(project, request)
+        coordinator_id = project.team.coordinator_id
+        try:
+            self._check_project(project, request)
+        except BusinessRuleError as error:
+            if error.code == "BUDGET_EXCEEDED":
+                self._notify_budget_exceeded(coordinator_id, resource, project, request)
+            raise
         confirmed = resource.approval_flow == ApprovalFlow.AUTO or (
-            project.team.coordinator_id == self._current_user_id
+            coordinator_id == self._current_user_id
         )
         reservation = Reservation(
             resource_id=resource.id,
@@ -261,10 +417,53 @@ class ReservationService:
             ),
         )
         try:
-            self._repository.add_and_commit(reservation)
+            self._repository.add_and_flush(reservation)
         except OverlapError as error:
-            raise SlotUnavailableError(self._slot_taken(request)) from error
+            raise self._slot_conflict(resource, request) from error
+        if not confirmed and self._notifications is not None:
+            self._notifications.notify(
+                coordinator_id,
+                NotificationType.APPROVAL_REQUIRED,
+                f"Cerere nouă: {resource.name}",
+                f"{self._requester_name()} a cerut {resource.name} pe "
+                f"{_interval(request.start, request.end)}, pentru proiectul {project.title}.",
+                reservation_id=reservation.id,
+                email=True,
+            )
+        self._repository.commit_and_refresh(reservation)
         return self._to_out(reservation)
+
+    def _notify_budget_exceeded(
+        self,
+        coordinator_id: int,
+        resource: Resource,
+        project: Project,
+        request: ReservationCreateRequest,
+    ) -> None:
+        """Anunță coordonatorul că bugetul proiectului nu mai acoperă cererea respinsă (KAN-75).
+
+        Cererea nu se salvează: tranzacția ei se anulează (eliberând resursa blocată), iar
+        notificarea se salvează separat. Coordonatorul care cere el însuși vede deja eroarea.
+        Un răspuns de eroare nu rulează sarcinile de fundal, așa că e-mailul îl trimite jobul
+        de reîncercare, la următoarea rulare.
+        """
+        if self._notifications is None or coordinator_id == self._current_user_id:
+            return
+        title = f"Buget depășit: {project.title}"
+        body = (
+            f"{self._requester_name()} a cerut {resource.name} pe "
+            f"{_interval(request.start, request.end)}, dar bugetul proiectului {project.title} "
+            "nu mai acoperă cererea."
+        )
+        self._repository.rollback()
+        self._notifications.notify(
+            coordinator_id, NotificationType.BUDGET_EXCEEDED, title, body, email=True
+        )
+        self._repository.commit()
+
+    def _requester_name(self) -> str:
+        user = self._repository.find_user(self._current_user_id)
+        return user.name if user is not None else f"Utilizatorul {self._current_user_id}"
 
     @staticmethod
     def _check_resource_and_duration(
@@ -292,7 +491,7 @@ class ReservationService:
         if self._repository.overlaps_reservation(
             resource.id, request.start, request.end
         ) or self._repository.overlaps_maintenance(resource.id, request.start, request.end):
-            raise SlotUnavailableError(self._slot_taken(request))
+            raise self._slot_conflict(resource, request)
         pause = rules.break_between_minutes
         if pause > 0 and self._repository.overlaps_reservation(
             resource.id, request.start, request.end, margin_minutes=pause
@@ -308,10 +507,7 @@ class ReservationService:
         required = rules.required_certification_level
         if required is None:
             return
-        # Certificarea trebuie să fie valabilă pe tot intervalul, deci și în ultima lui clipă
-        # (sfârșitul e exclus: un interval până la 00:00 se termină în ziua dinainte).
-        last_moment = max(request.end - timedelta(microseconds=1), now)
-        valid_on = last_moment.astimezone(LOCAL_TIMEZONE).date()
+        valid_on = _last_day(request.end, now)
         level = self._repository.certification_level(self._current_user_id, resource.id, valid_on)
         if level is None or level < required:
             has = "nu ai o certificare validă" if level is None else f"ai nivelul {level}"
