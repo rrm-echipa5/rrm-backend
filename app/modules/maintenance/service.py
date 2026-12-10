@@ -1,5 +1,6 @@
 """Blocarea resurselor pentru mentenanță (cazul de utilizare 2.3, diagrama de secvențe 6.3)."""
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ from http import HTTPStatus
 from app.core.errors import (
     ApiError,
     BusinessRuleError,
+    ConflictError,
     FieldError,
     ForbiddenError,
     NotFoundError,
@@ -17,12 +19,15 @@ from app.modules.maintenance.models import MaintenanceBlock
 from app.modules.maintenance.notices import MaintenanceNotices
 from app.modules.maintenance.repository import (
     CANCELLABLE_STATUSES,
+    OPEN_STATUSES,
+    MaintenanceFilter,
     MaintenanceRepository,
 )
 from app.modules.maintenance.schemas import (
     AffectedReservation,
     InProgressHandling,
     MaintenanceBlockOut,
+    MaintenanceBlockPage,
     MaintenancePreview,
     MaintenanceRequest,
     MaintenanceResult,
@@ -33,7 +38,7 @@ from app.modules.notifications.service import NotificationService
 from app.modules.reservations.models import Reservation
 from app.modules.reservations.schemas import ProjectRef
 from app.modules.resources.models import Resource
-from app.modules.resources.schemas import ResourceRef, ResourceStatus, UserRef
+from app.modules.resources.schemas import PageMeta, ResourceRef, ResourceStatus, UserRef
 from app.modules.users.models import Role
 
 # O blocare care începe „acum” ajunge la server cu câteva secunde întârziere; până la 5 minute
@@ -148,6 +153,8 @@ class MaintenanceService:
             notifications_queued=applied.queued,
         )
 
+    # --- KAN-97: citirea, modificarea, încheierea și anularea -------------------------------
+
     def get(self, resource_id: int, maintenance_id: int) -> MaintenanceResult:
         """Blocarea, cu rezervările și cererile anulate din cauza ei."""
         resource = self._get_resource_to_view(resource_id)
@@ -157,6 +164,94 @@ class MaintenanceService:
             maintenance=self._to_out(block, resource, full=True),
             cancelled_reservations=[self._cancelled_out(item) for item in cancelled],
         )
+
+    def list_blocks(
+        self, maintenance_filter: MaintenanceFilter, page: int, size: int
+    ) -> MaintenanceBlockPage:
+        """Istoricul blocărilor resursei; motivul doar pentru administratori."""
+        resource = self._repository.find_resource(maintenance_filter.resource_id)
+        if resource is None:
+            raise NotFoundError(f"Resursa {maintenance_filter.resource_id} nu există.")
+        full = self._can_view_details(resource)
+        blocks, total = self._repository.find_page(maintenance_filter, page, size)
+        counts = self._repository.cancelled_counts([block.id for block in blocks]) if full else {}
+        return MaintenanceBlockPage(
+            content=[
+                self._to_out(block, resource, full=full, count=counts.get(block.id, 0))
+                for block in blocks
+            ],
+            page=PageMeta(
+                page=page, size=size, total_elements=total, total_pages=math.ceil(total / size)
+            ),
+        )
+
+    def update(
+        self, resource_id: int, maintenance_id: int, request: MaintenanceRequest
+    ) -> MaintenanceResult:
+        """Modifică o blocare programată sau în curs.
+
+        Extinderea anulează rezervările din partea nouă ca la creare; scurtarea eliberează
+        intervalul, fără să refacă rezervările anulate, și îi anunță pe cei afectați.
+        """
+        resource = self._get_resource_to_manage(resource_id, for_update=True)
+        block = self._get_open_block(resource_id, maintenance_id)
+        now = datetime.now(UTC)
+        if block.status == MaintenanceStatus.ACTIVE and request.start != block.start_at:
+            raise ConflictError(
+                "INVALID_STATE", "Începutul unei mentenanțe în curs nu se mai poate schimba."
+            )
+        if block.status == MaintenanceStatus.SCHEDULED:
+            self._validate_interval(request.start, request.end, now)
+        elif request.end is not None and request.end <= max(block.start_at, now):
+            self._end_before_start()
+        self._check_overlap(resource, request.start, request.end, exclude_id=block.id)
+        notices = MaintenanceNotices(
+            self._repository.session, self._notifications, email=request.notify_by_email
+        )
+        previous = list(self._repository.find_cancelled_by(block.id))
+        block.work_type = request.work_type.value
+        block.reason = request.reason
+        applied = self._apply(resource, block, request, notices, now, new=False)
+        for reservation in previous:
+            if not _overlaps(reservation, block.start_at, block.end_at):
+                notices.freed(reservation, block, resource)
+        self._repository.commit()
+        return MaintenanceResult(
+            maintenance=self._to_out(block, resource, full=True),
+            cancelled_reservations=applied.cancelled,
+            notifications_queued=notices.queued,
+        )
+
+    def end(self, resource_id: int, maintenance_id: int) -> MaintenanceBlockOut:
+        """Încheie acum o blocare în curs; resursa revine în `ACTIVE` (și din `FAULTY`)."""
+        resource = self._get_resource_to_manage(resource_id, for_update=True)
+        block = self._get_block(resource_id, maintenance_id)
+        if block.status != MaintenanceStatus.ACTIVE:
+            raise ConflictError(
+                "INVALID_STATE",
+                "Doar o mentenanță în curs se poate încheia; una programată se anulează.",
+            )
+        now = datetime.now(UTC)
+        finish_block(self._repository, block, resource, now)
+        self._repository.commit()
+        return self._to_out(block, resource, full=True)
+
+    def cancel(self, resource_id: int, maintenance_id: int) -> MaintenanceBlockOut:
+        """Anulează o blocare programată; cei ale căror rezervări au fost anulate sunt anunțați."""
+        resource = self._get_resource_to_manage(resource_id, for_update=True)
+        block = self._get_block(resource_id, maintenance_id)
+        if block.status != MaintenanceStatus.SCHEDULED:
+            raise ConflictError(
+                "INVALID_STATE",
+                "Doar o mentenanță programată se poate anula; una în curs se încheie.",
+            )
+        block.status = MaintenanceStatus.CANCELLED.value
+        block.cancelled_at = datetime.now(UTC)
+        notices = MaintenanceNotices(self._repository.session, self._notifications, email=True)
+        for reservation in self._repository.find_cancelled_by(block.id):
+            notices.freed(reservation, block, resource)
+        self._repository.commit()
+        return self._to_out(block, resource, full=True)
 
     # --- Aplicarea blocării ------------------------------------------------------------------
 
@@ -286,6 +381,14 @@ class MaintenanceService:
             )
         return block
 
+    def _get_open_block(self, resource_id: int, maintenance_id: int) -> MaintenanceBlock:
+        block = self._get_block(resource_id, maintenance_id)
+        if block.status not in OPEN_STATUSES:
+            raise ConflictError(
+                "INVALID_STATE", "O mentenanță încheiată sau anulată nu se mai modifică."
+            )
+        return block
+
     def _to_affected(self, reservation: Reservation) -> AffectedReservation:
         """Rezervarea afectată, în forma din API; orele revin doar pentru cele confirmate."""
         coordinator = self._repository.find_user(reservation.project.team.coordinator_id)
@@ -328,3 +431,22 @@ class MaintenanceService:
             ended_at=block.ended_at,
             cancelled_reservations_count=count if full else None,
         )
+
+
+def _overlaps(reservation: Reservation, start: datetime, end: datetime | None) -> bool:
+    return reservation.end_at > start and (end is None or reservation.start_at < end)
+
+
+def finish_block(
+    repository: MaintenanceRepository, block: MaintenanceBlock, resource: Resource, now: datetime
+) -> None:
+    """Încheie blocarea la `now`; resursa revine în `ACTIVE` dacă nu are altă blocare în curs.
+
+    Un sfârșit din viitor sau lipsă devine `now`, ca intervalul rămas să fie din nou liber.
+    """
+    block.status = MaintenanceStatus.ENDED.value
+    block.ended_at = now
+    if block.end_at is None or block.end_at > now:
+        block.end_at = max(now, block.start_at + timedelta(seconds=1))
+    if not repository.has_other_active_block(resource.id, block.id):
+        resource.status = ResourceStatus.ACTIVE
