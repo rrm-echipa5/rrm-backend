@@ -15,6 +15,8 @@ from app.modules.resources.schemas import (
     ResourceStatus,
     ResourceSummaryPage,
     ResourceWriteRequest,
+    UsageRuleOut,
+    UsageRuleUpdateRequest,
 )
 from app.modules.resources.service import ResourceService
 
@@ -171,3 +173,21 @@ def update_resource(
 def delete_resource(resource_id: ResourceId, service: Service) -> None:
     """Scoate resursa din catalog (ștergere logică). Rol: `SYSTEM_ADMIN`."""
     service.delete_resource(resource_id)
+
+
+@router.get("/resources/{resource_id}/usage-rules", responses=PROBLEM_RESPONSES)
+def get_usage_rules(resource_id: ResourceId, service: Service) -> UsageRuleOut:
+    """Regulile de utilizare și fluxul de aprobare ale resursei."""
+    return service.get_usage_rules(resource_id)
+
+
+@router.put("/resources/{resource_id}/usage-rules", responses=PROBLEM_RESPONSES)
+def update_usage_rules(
+    resource_id: ResourceId, body: UsageRuleUpdateRequest, service: Service
+) -> UsageRuleOut:
+    """Definește regulile de utilizare; se aplică doar cererilor trimise de acum înainte.
+
+    Durata minimă mai mare decât cea maximă întoarce 400. Roluri: administratorul resursei,
+    `SYSTEM_ADMIN`.
+    """
+    return service.update_usage_rules(resource_id, body)

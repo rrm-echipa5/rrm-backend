@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.certifications.models import Certification
 from app.modules.maintenance.models import MaintenanceBlock
-from app.modules.notifications.models import Notification
+from app.modules.notifications.models import Notification, NotificationChannel, NotificationType
 from app.modules.projects.models import Project, TeamMember
 from app.modules.reservations.models import Reservation, ReservationStatus
 from app.modules.resources.models import Resource
@@ -73,6 +73,17 @@ class ReservationRepository:
 
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def count_starting_between(
+        self, start: datetime, end: datetime, statuses: Sequence[str]
+    ) -> int:
+        """Numărul rezervărilor cu statusurile date care încep în intervalul `[start, end)`."""
+        statement = select(func.count(Reservation.id)).where(
+            Reservation.start_at >= start,
+            Reservation.start_at < end,
+            Reservation.status.in_(statuses),
+        )
+        return self._session.scalar(statement) or 0
 
     def find_user(self, user_id: int) -> User | None:
         """Întoarce utilizatorul cu id-ul dat sau `None`."""
@@ -161,22 +172,29 @@ class ReservationRepository:
         )
         return bool(self._session.scalar(statement))
 
-    def add_and_commit(self, reservation: Reservation) -> None:
-        """Salvează rezervarea nouă și o reîncarcă.
+    def add_and_flush(self, reservation: Reservation) -> None:
+        """Trimite rezervarea nouă în baza de date (fără commit), ca să primească id-ul.
 
         Raises:
             OverlapError: O cerere simultană a ocupat între timp intervalul.
         """
         self._session.add(reservation)
         try:
-            self._session.commit()
+            self._session.flush()
         except IntegrityError as error:
             self._session.rollback()
             diag = getattr(error.orig, "diag", None)
             if getattr(diag, "constraint_name", None) == NO_OVERLAP_CONSTRAINT:
                 raise OverlapError from error
             raise
-        self._session.refresh(reservation)
+
+    def commit(self) -> None:
+        """Salvează modificările."""
+        self._session.commit()
+
+    def rollback(self) -> None:
+        """Anulează modificările și eliberează blocările tranzacției."""
+        self._session.rollback()
 
     def add_notifications(self, notifications: Sequence[Notification]) -> None:
         """Adaugă notificările; se salvează la următorul commit."""
@@ -315,3 +333,69 @@ class ReservationRepository:
         if reservation_filter.starts_before is not None:
             statement = statement.where(Reservation.start_at < reservation_filter.starts_before)
         return statement
+
+    def lock_missed_check_ins(self, now: datetime) -> Sequence[Reservation]:
+        """Rezervările confirmate al căror termen de check-in a trecut, blocate până la commit.
+
+        Rândurile blocate deja (un check-in sau o anulare în curs) se sar; dacă rămân
+        confirmate, le preia rularea următoare a jobului.
+        """
+        statement = (
+            select(Reservation)
+            .where(
+                Reservation.status == ReservationStatus.CONFIRMED,
+                Reservation.check_in_deadline < now,
+            )
+            .order_by(Reservation.id)
+            .with_for_update(of=Reservation, skip_locked=True)
+        )
+        return self._session.scalars(statement).all()
+
+    def lock_ended_in_progress(self, now: datetime) -> Sequence[Reservation]:
+        """Rezervările în desfășurare al căror interval s-a terminat, blocate până la commit."""
+        statement = (
+            select(Reservation)
+            .where(
+                Reservation.status == ReservationStatus.IN_PROGRESS,
+                Reservation.end_at <= now,
+            )
+            .order_by(Reservation.id)
+            .with_for_update(of=Reservation, skip_locked=True)
+        )
+        return self._session.scalars(statement).all()
+
+    def lock_confirmed_starting(self, now: datetime, until: datetime) -> Sequence[Reservation]:
+        """Rezervările confirmate care încep după `now`, până la `until`, blocate până la commit.
+
+        Două rulări simultane ale jobului nu pot trimite astfel același reminder de două ori.
+        """
+        statement = (
+            select(Reservation)
+            .where(
+                Reservation.status == ReservationStatus.CONFIRMED,
+                Reservation.start_at > now,
+                Reservation.start_at <= until,
+            )
+            .order_by(Reservation.id)
+            .with_for_update(of=Reservation, skip_locked=True)
+        )
+        return self._session.scalars(statement).all()
+
+    def last_reminders(self, reservation_ids: Sequence[int]) -> dict[int, datetime]:
+        """Momentul ultimului reminder din aplicație al fiecărei rezervări care are unul."""
+        if not reservation_ids:
+            return {}
+        statement = (
+            select(Notification.reservation_id, func.max(Notification.created_at))
+            .where(
+                Notification.reservation_id.in_(reservation_ids),
+                Notification.type == NotificationType.RESERVATION_REMINDER,
+                Notification.channel == NotificationChannel.IN_APP,
+            )
+            .group_by(Notification.reservation_id)
+        )
+        return {
+            int(reservation_id): sent_at
+            for reservation_id, sent_at in self._session.execute(statement)
+            if reservation_id is not None
+        }

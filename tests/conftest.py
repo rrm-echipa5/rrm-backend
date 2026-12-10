@@ -4,13 +4,27 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.db.session import get_engine, get_session
 from app.main import app
 from app.modules.auth.dependencies import AuthContext, get_auth_context
+from app.modules.auth.limiter import get_login_limiter
 from app.modules.users.models import User
 
 # Utilizatorul în numele căruia se fac cererile din teste: Mihai Ionescu (RESOURCE_ADMIN).
 DEFAULT_USER_ID = 4
+
+# Jobul rezervărilor scrie în baza comună, în afara tranzacției testului: în teste nu pornește,
+# nici dacă .env-ul local îl pornește.
+get_settings().reservation_jobs_enabled = False
+
+
+@pytest.fixture(autouse=True)
+def clear_login_limiter() -> Iterator[None]:
+    """Fiecare test pornește fără login-uri greșite numărate (limitatorul e în memorie)."""
+    get_login_limiter().clear()
+    yield
+    get_login_limiter().clear()
 
 
 @pytest.fixture

@@ -77,7 +77,12 @@ def list_my_projects(
     Orele consumate sunt cele ale rezervărilor `CONFIRMED`, `IN_PROGRESS` și `COMPLETED`;
     lista alimentează formularul cererii de rezervare. Rol: `STUDENT`, `RESEARCHER` (altfel 403).
     """
-    rows = repository.project_budgets_of(user.id)
+    return project_budgets_of(repository, user.id)
+
+
+def project_budgets_of(repository: UserRepository, user_id: int) -> list[ProjectBudgetOut]:
+    """Proiectele active ale echipelor utilizatorului, cu orele rămase (și pentru dashboard)."""
+    rows = repository.project_budgets_of(user_id)
     teams = repository.get_teams({row["team_id"] for row in rows})
     refs = {ref.id: ref for ref in team_refs(repository, list(teams.values()))}
     return [

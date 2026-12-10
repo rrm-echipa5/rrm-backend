@@ -6,7 +6,7 @@ from typing import Annotated
 
 from pydantic import AwareDatetime, Field, StringConstraints
 
-from app.modules.reservations.models import ReservationStatus
+from app.modules.reservations.models import CheckInMethod, ReservationStatus
 from app.modules.resources.schemas import ApiModel, ApprovalFlow, PageMeta, UserRef
 
 
@@ -83,6 +83,13 @@ class CancelReservationRequest(ApiModel):
     """Corpul opțional al anulării (`CancelReservationRequest`)."""
 
     reason: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+
+
+class CheckInRequest(ApiModel):
+    """Corpul check-in-ului (`CheckInRequest`); `qrCode` e obligatoriu pentru metoda `QR`."""
+
+    method: CheckInMethod
+    qr_code: Annotated[str, StringConstraints(strip_whitespace=True, max_length=64)] | None = None
 
 
 class ReservationCreateRequest(ApiModel):

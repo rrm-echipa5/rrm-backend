@@ -176,6 +176,10 @@ class CertificationOut(ApiModel):
     revoke_reason: str | None
 
 
+# Limita de sus pentru duratele din reguli: o săptămână, ca o greșeală de tastare
+# (de exemplu 240000 în loc de 240) să nu ajungă în baza de date.
+MAX_RULE_MINUTES = 7 * 24 * 60
+
 Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 SpecificationValue = Annotated[str, StringConstraints(max_length=500)]
 
@@ -193,3 +197,17 @@ class ResourceWriteRequest(ApiModel):
     tags: list[Tag] = Field(default_factory=list, max_length=20)
     approval_flow: ApprovalFlow
     administrator_id: int | None = Field(default=None, ge=1)
+
+
+class UsageRuleUpdateRequest(ApiModel):
+    """Regulile noi și fluxul de aprobare al resursei (`UsageRuleUpdateRequest`).
+
+    `requiredCertificationLevel` lipsă, `null` sau 0 înseamnă că resursa nu cere certificare.
+    """
+
+    min_duration_minutes: int = Field(ge=0, le=MAX_RULE_MINUTES)
+    max_duration_minutes: int = Field(ge=1, le=MAX_RULE_MINUTES)
+    break_between_minutes: int = Field(ge=0, le=MAX_RULE_MINUTES)
+    check_in_deadline_minutes: int = Field(ge=15, le=30)
+    required_certification_level: int | None = Field(default=None, ge=0, le=5)
+    approval_flow: ApprovalFlow

@@ -2,18 +2,22 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from secrets import compare_digest
 from zoneinfo import ZoneInfo
 
 from app.core.errors import (
     BusinessRuleError,
     ConflictError,
+    FieldError,
     ForbiddenError,
     NotFoundError,
     SlotUnavailableError,
+    ValidationFailedError,
 )
 from app.modules.notifications.models import Notification, NotificationChannel, NotificationType
+from app.modules.notifications.service import NotificationService
 from app.modules.projects.models import Project
-from app.modules.reservations.models import Reservation, ReservationStatus
+from app.modules.reservations.models import CheckInMethod, Reservation, ReservationStatus
 from app.modules.reservations.repository import (
     OverlapError,
     ReservationFilter,
@@ -98,6 +102,13 @@ def _last_day(end: datetime, now: datetime) -> date:
     return last_moment.astimezone(LOCAL_TIMEZONE).date()
 
 
+def _interval(start: datetime, end: datetime) -> str:
+    """Intervalul în ora României, ca în mesaje: `11.11.2026, 14:00-15:30`."""
+    local_start = start.astimezone(LOCAL_TIMEZONE)
+    local_end = end.astimezone(LOCAL_TIMEZONE)
+    return f"{local_start:%d.%m.%Y, %H:%M}-{local_end:%H:%M}"
+
+
 def format_minutes(minutes: int) -> str:
     """Durata pentru mesaje: `30 min`, `2 h`, `1 h 30 min`."""
     hours, rest = divmod(minutes, MINUTES_PER_HOUR)
@@ -123,11 +134,19 @@ class ReservationService:
     Args:
         repository: Accesul la rezervările din baza de date.
         current_user_id: Id-ul utilizatorului care face cererea.
+        notifications: Notification Service pentru coordonator (KAN-75); fără el, crearea
+            unei cereri nu trimite notificări.
     """
 
-    def __init__(self, repository: ReservationRepository, current_user_id: int) -> None:
+    def __init__(
+        self,
+        repository: ReservationRepository,
+        current_user_id: int,
+        notifications: NotificationService | None = None,
+    ) -> None:
         self._repository = repository
         self._current_user_id = current_user_id
+        self._notifications = notifications
         self._current_role: Role | None = None
 
     @property
@@ -355,6 +374,65 @@ class ReservationService:
         self._repository.commit_and_refresh(reservation)
         return self._to_out(reservation)
 
+    def check_in(
+        self, reservation_id: int, method: CheckInMethod, qr_code: str | None
+    ) -> ReservationOut:
+        """Începe rezervarea confirmată: `CONFIRMED` devine `IN_PROGRESS` (KAN-79).
+
+        Check-in-ul se face de la începutul intervalului până la termenul din regulile
+        resursei, din aplicație (`WEB`) sau cu codul QR de pe resursă (`QR`).
+        """
+        if method == CheckInMethod.QR and not qr_code:
+            raise ValidationFailedError(
+                [FieldError(field="qrCode", message="Codul QR este obligatoriu pentru metoda QR.")]
+            )
+        reservation = self._get_or_raise(reservation_id, for_update=True)
+        if not self._is_requester(reservation):
+            raise ForbiddenError("Doar solicitantul poate face check-in.")
+        if reservation.status != ReservationStatus.CONFIRMED:
+            raise ConflictError(
+                "INVALID_STATE",
+                f"Rezervarea are statusul {reservation.status} și nu permite check-in.",
+            )
+        now = datetime.now(UTC)
+        if now < reservation.start_at:
+            start = reservation.start_at.astimezone(LOCAL_TIMEZONE)
+            raise BusinessRuleError(
+                "CHECK_IN_TOO_EARLY", f"Check-in-ul se poate face de la {start:%d.%m.%Y, %H:%M}."
+            )
+        if now > reservation.check_in_deadline:
+            deadline = reservation.check_in_deadline.astimezone(LOCAL_TIMEZONE)
+            raise BusinessRuleError(
+                "CHECK_IN_EXPIRED", f"Termenul de check-in a trecut la {deadline:%H:%M}."
+            )
+        if method == CheckInMethod.QR and not compare_digest(
+            qr_code or "", reservation.resource.check_in_qr_code
+        ):
+            raise BusinessRuleError("INVALID_QR_CODE", "Codul QR nu este al resursei rezervate.")
+        reservation.status = ReservationStatus.IN_PROGRESS
+        reservation.check_in_at = now
+        reservation.check_in_method = method
+        self._repository.commit_and_refresh(reservation)
+        return self._to_out(reservation)
+
+    def check_out(self, reservation_id: int) -> ReservationOut:
+        """Încheie rezervarea în desfășurare: `IN_PROGRESS` devine `COMPLETED` (KAN-79).
+
+        Restul intervalului se eliberează singur: o rezervare încheiată nu mai ocupă resursa.
+        """
+        reservation = self._get_or_raise(reservation_id, for_update=True)
+        if not self._is_requester(reservation):
+            raise ForbiddenError("Doar solicitantul poate face check-out.")
+        if reservation.status != ReservationStatus.IN_PROGRESS:
+            raise ConflictError(
+                "INVALID_STATE",
+                f"Rezervarea are statusul {reservation.status} și nu permite check-out.",
+            )
+        reservation.status = ReservationStatus.COMPLETED
+        reservation.check_out_at = min(datetime.now(UTC), reservation.end_at)
+        self._repository.commit_and_refresh(reservation)
+        return self._to_out(reservation)
+
     def create_reservation(self, request: ReservationCreateRequest) -> ReservationOut:
         """Creează cererea de rezervare după regulile resursei (KAN-73).
 
@@ -377,9 +455,15 @@ class ReservationService:
         self._check_resource_and_duration(resource, rules, request, now)
         self._check_availability(resource, rules, request)
         self._check_certification(resource, rules, request, now)
-        self._check_project(project, request)
+        coordinator_id = project.team.coordinator_id
+        try:
+            self._check_project(project, request)
+        except BusinessRuleError as error:
+            if error.code == "BUDGET_EXCEEDED":
+                self._notify_budget_exceeded(coordinator_id, resource, project, request)
+            raise
         confirmed = resource.approval_flow == ApprovalFlow.AUTO or (
-            project.team.coordinator_id == self._current_user_id
+            coordinator_id == self._current_user_id
         )
         reservation = Reservation(
             resource_id=resource.id,
@@ -395,10 +479,53 @@ class ReservationService:
             ),
         )
         try:
-            self._repository.add_and_commit(reservation)
+            self._repository.add_and_flush(reservation)
         except OverlapError as error:
             raise self._slot_conflict(resource, request) from error
+        if not confirmed and self._notifications is not None:
+            self._notifications.notify(
+                coordinator_id,
+                NotificationType.APPROVAL_REQUIRED,
+                f"Cerere nouă: {resource.name}",
+                f"{self._requester_name()} a cerut {resource.name} pe "
+                f"{_interval(request.start, request.end)}, pentru proiectul {project.title}.",
+                reservation_id=reservation.id,
+                email=True,
+            )
+        self._repository.commit_and_refresh(reservation)
         return self._to_out(reservation)
+
+    def _notify_budget_exceeded(
+        self,
+        coordinator_id: int,
+        resource: Resource,
+        project: Project,
+        request: ReservationCreateRequest,
+    ) -> None:
+        """Anunță coordonatorul că bugetul proiectului nu mai acoperă cererea respinsă (KAN-75).
+
+        Cererea nu se salvează: tranzacția ei se anulează (eliberând resursa blocată), iar
+        notificarea se salvează separat. Coordonatorul care cere el însuși vede deja eroarea.
+        Un răspuns de eroare nu rulează sarcinile de fundal, așa că e-mailul îl trimite jobul
+        de reîncercare, la următoarea rulare.
+        """
+        if self._notifications is None or coordinator_id == self._current_user_id:
+            return
+        title = f"Buget depășit: {project.title}"
+        body = (
+            f"{self._requester_name()} a cerut {resource.name} pe "
+            f"{_interval(request.start, request.end)}, dar bugetul proiectului {project.title} "
+            "nu mai acoperă cererea."
+        )
+        self._repository.rollback()
+        self._notifications.notify(
+            coordinator_id, NotificationType.BUDGET_EXCEEDED, title, body, email=True
+        )
+        self._repository.commit()
+
+    def _requester_name(self) -> str:
+        user = self._repository.find_user(self._current_user_id)
+        return user.name if user is not None else f"Utilizatorul {self._current_user_id}"
 
     @staticmethod
     def _check_resource_and_duration(

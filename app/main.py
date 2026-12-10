@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, FastAPI
@@ -10,8 +12,11 @@ from app.core.errors import register_exception_handlers
 from app.db.session import get_session, is_database_available
 from app.modules.approvals.router import router as approvals_router
 from app.modules.auth.router import router as auth_router
+from app.modules.dashboard.router import router as dashboard_router
+from app.modules.notifications.router import router as notifications_router
 from app.modules.notifications.scheduler import email_retry_lifespan
 from app.modules.reservations.router import router as reservations_router
+from app.modules.reservations.scheduler import reservation_jobs_lifespan
 from app.modules.resources.file_router import router as resource_files_router
 from app.modules.resources.router import router as resources_router
 from app.modules.settings.router import router as settings_router
@@ -28,6 +33,13 @@ class HealthStatus(BaseModel):
     database: Literal["ok", "unavailable"]
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Joburile de fundal: reîncercarea e-mailurilor și închiderea rezervărilor rămase în urmă."""
+    async with email_retry_lifespan(app), reservation_jobs_lifespan(app):
+        yield
+
+
 def create_app() -> FastAPI:
     """Construiește aplicația FastAPI cu toate routerele sub prefixul `/api`."""
     settings = get_settings()
@@ -35,7 +47,7 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         docs_url=f"{settings.api_prefix}/docs",
         openapi_url=f"{settings.api_prefix}/openapi.json",
-        lifespan=email_retry_lifespan,
+        lifespan=lifespan,
     )
     app.add_middleware(
         CORSMiddleware,
@@ -57,6 +69,8 @@ def create_app() -> FastAPI:
 
     api_router.include_router(auth_router)
     api_router.include_router(users_router)
+    api_router.include_router(dashboard_router)
+    api_router.include_router(notifications_router)
     api_router.include_router(user_admin_router)
     api_router.include_router(resources_router)
     api_router.include_router(resource_files_router)
