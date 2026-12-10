@@ -13,6 +13,7 @@ from app.modules.reservations.repository import ReservationFilter, ReservationRe
 from app.modules.reservations.schemas import (
     AlternativeSlot,
     CancelReservationRequest,
+    CheckInRequest,
     ReservationCreateRequest,
     ReservationOut,
     ReservationSummaryPage,
@@ -169,6 +170,41 @@ def cancel_reservation(
     Motivul este opțional. Roluri: solicitantul, coordonatorul echipei proiectului.
     """
     return service.cancel_reservation(reservation_id, body.reason if body else None)
+
+
+CHECK_IN_RESPONSES: dict[int | str, dict[str, object]] = PROBLEM_RESPONSES | {
+    status.HTTP_422_UNPROCESSABLE_CONTENT: {
+        "model": Problem,
+        "content": {PROBLEM_MEDIA_TYPE: {}},
+        "description": (
+            "Check-in în afara intervalului permis (`CHECK_IN_TOO_EARLY`, `CHECK_IN_EXPIRED`) "
+            "sau cu alt cod QR decât al resursei (`INVALID_QR_CODE`)."
+        ),
+    },
+}
+
+
+@router.post("/reservations/{reservation_id}/check-in", responses=CHECK_IN_RESPONSES)
+def check_in(
+    reservation_id: ReservationId, body: CheckInRequest, service: Service
+) -> ReservationOut:
+    """Check-in la rezervarea `CONFIRMED`, care devine `IN_PROGRESS`.
+
+    Se face de la începutul intervalului până la `checkInDeadline`, din aplicație (`WEB`) sau cu
+    codul QR de pe resursă (`QR`, cu `qrCode`). Fără check-in în termen, rezervarea devine
+    `AUTO_CANCELLED`, iar intervalul și orele din buget se eliberează. Roluri: solicitantul.
+    """
+    return service.check_in(reservation_id, body.method, body.qr_code)
+
+
+@router.post("/reservations/{reservation_id}/check-out", responses=PROBLEM_RESPONSES)
+def check_out(reservation_id: ReservationId, service: Service) -> ReservationOut:
+    """Check-out la rezervarea `IN_PROGRESS`, care devine `COMPLETED`.
+
+    Restul intervalului se eliberează; la sfârșitul intervalului, check-out-ul se face automat.
+    Roluri: solicitantul.
+    """
+    return service.check_out(reservation_id)
 
 
 @router.get("/resources/{resource_id}/calendar", responses=PROBLEM_RESPONSES)
