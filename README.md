@@ -120,6 +120,10 @@ Toate căile au prefixul `/api`. Coloana „Tichet” arată unde a fost adăuga
 | `POST /resources/{resourceId}/files` | Încarcă un manual (PDF) sau o poză (JPEG / PNG / WebP) de cel mult 20 MB, multipart cu `file`, `type` și `title`; tipul se verifică după conținut | KAN-89 |
 | `GET /resources/{resourceId}/files/{fileId}` | Descarcă fișierul, cu tipul lui | KAN-89 |
 | `DELETE /resources/{resourceId}/files/{fileId}` | Șterge un manual sau o poză | KAN-89 |
+| `GET /resources/{resourceId}/certifications` | Certificările resursei, paginate, cu filtrele `status` și `q` (nume sau e-mail) | KAN-93 |
+| `POST /resources/{resourceId}/certifications` | Certifică un utilizator; 409 `CERTIFICATION_EXISTS`, 422 `USER_NOT_FOUND` sau `INTERVAL_IN_PAST`; utilizatorul e notificat | KAN-93 |
+| `PUT /resources/{resourceId}/certifications/{certificationId}` | Schimbă nivelul sau data de expirare (și prelungește una expirată); 409 dacă e retrasă | KAN-93 |
+| `POST /resources/{resourceId}/certifications/{certificationId}/revoke` | Retrage certificarea, cu motiv; utilizatorul e notificat | KAN-93 |
 
 Erorile au corp `application/problem+json`, cu un `code` stabil (`VALIDATION_FAILED`, `NOT_FOUND`, `ACCESS_DENIED`, `RESOURCE_HAS_RESERVATIONS`, `INVALID_STATE`) și, la validare, lista `errors` cu câmpurile greșite.
 
