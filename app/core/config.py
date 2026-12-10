@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -38,6 +39,9 @@ class Settings(BaseSettings):
     # (KAN-79). Implicit e oprit, ca să nu schimbe datele de test din baza locală; pe server
     # se pornește cu RRM_RESERVATION_JOBS_ENABLED=true.
     reservation_jobs_enabled: bool = False
+    # Folderul stocării de fișiere (diagrama de componente 5.3): manualele PDF și pozele
+    # resurselor (KAN-89). În tabelul `resource_files` rămân doar metadatele.
+    file_storage_dir: Path = Path("storage")
 
 
 @lru_cache

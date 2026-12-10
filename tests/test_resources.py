@@ -394,7 +394,12 @@ def test_catalog_shows_the_required_certification_level(client: TestClient) -> N
 def test_resource_detail_has_the_files_list(client: TestClient) -> None:
     detail = client.get(f"/api/resources/{SEM_ID}").json()
 
-    assert detail["files"] == []
+    # Manualul și poza SEM din datele de test (KAN-89).
+    assert [(f["type"], f["fileName"]) for f in detail["files"]] == [
+        ("MANUAL", "manual-sem.pdf"),
+        ("PHOTO", "sem.jpg"),
+    ]
+    assert detail["files"][0]["url"] == f"/api/resources/{SEM_ID}/files/{detail['files'][0]['id']}"
     assert detail["requiredCertificationLevel"] == 2
 
 

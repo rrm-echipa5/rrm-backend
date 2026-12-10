@@ -117,8 +117,7 @@ class ResourceFileOut(ApiModel):
 class ResourceDetail(ResourceSummary):
     """Fișa resursei (`ResourceDetail`), fără mentenanță.
 
-    `files` este obligatoriu în contract; până la încărcarea fișierelor (KAN-89) lista e goală,
-    ca frontend-ul să poată folosi câmpul de pe acum.
+    `files` conține manualele și pozele resursei (KAN-89); se completează în serviciu.
     """
 
     description: str | None

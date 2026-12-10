@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from app.modules.maintenance.models import MaintenanceBlock
 from app.modules.reservations.models import Reservation
 from app.modules.reservations.repository import BLOCKING_RESERVATION_STATUSES
-from app.modules.resources.models import Resource, ResourceCategory
+from app.modules.resources.models import Resource, ResourceCategory, ResourceFile
 from app.modules.users.models import User
 
 # Câmpurile după care se poate sorta catalogul (`sort=câmp,asc|desc`).
@@ -161,6 +161,33 @@ class ResourceRepository:
         """Verifică dacă resursa are cereri în așteptare sau rezervări care nu s-au încheiat."""
         result = self._session.scalar(ACTIVE_RESERVATIONS_QUERY, {"resource_id": resource_id})
         return bool(result)
+
+    def list_files(self, resource_id: int) -> Sequence[ResourceFile]:
+        """Întoarce fișierele resursei, în ordinea încărcării."""
+        statement = (
+            select(ResourceFile)
+            .where(ResourceFile.resource_id == resource_id)
+            .order_by(ResourceFile.uploaded_at, ResourceFile.id)
+        )
+        return self._session.scalars(statement).all()
+
+    def find_file(self, resource_id: int, file_id: int) -> ResourceFile | None:
+        """Întoarce fișierul cu id-ul dat, doar dacă aparține resursei date."""
+        statement = select(ResourceFile).where(
+            ResourceFile.id == file_id, ResourceFile.resource_id == resource_id
+        )
+        return self._session.scalars(statement).first()
+
+    def add_file(self, file: ResourceFile) -> None:
+        """Salvează metadatele unui fișier nou și le reîncarcă (id, data încărcării)."""
+        self._session.add(file)
+        self._session.commit()
+        self._session.refresh(file)
+
+    def delete_file(self, file: ResourceFile) -> None:
+        """Șterge metadatele fișierului."""
+        self._session.delete(file)
+        self._session.commit()
 
     def add(self, resource: Resource) -> None:
         """Adaugă o resursă nouă și obține id-ul ei din baza de date."""
