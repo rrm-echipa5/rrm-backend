@@ -25,6 +25,15 @@ class Settings(BaseSettings):
     # Sesiunea expiră după atâtea minute fără activitate: fiecare `POST /auth/refresh` reușit
     # emite un token de reînnoire nou, valabil încă atâtea minute (KAN-66).
     refresh_token_minutes: int = 60
+    # Serverul SMTP pentru notificările pe e-mail (KAN-112). Fără `RRM_SMTP_HOST`, e-mailurile
+    # rămân netrimise în `notifications`, iar jobul de reîncercare nu pornește.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_starttls: bool = True
+    smtp_from: str = "Research Resource Manager <no-reply@rrm.local>"
+    smtp_timeout_seconds: float = 10.0
 
 
 @lru_cache

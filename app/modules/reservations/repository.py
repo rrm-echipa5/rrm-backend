@@ -187,12 +187,78 @@ class ReservationRepository:
         self._session.commit()
         self._session.refresh(reservation)
 
-    def find_resource(self, resource_id: int) -> Resource | None:
-        """Întoarce resursa din catalog (nestearsă) cu id-ul dat, cu regulile ei, sau `None`."""
+    def find_resource(self, resource_id: int, *, for_update: bool = False) -> Resource | None:
+        """Întoarce resursa din catalog (nestearsă) cu id-ul dat, cu regulile ei, sau `None`.
+
+        Cu `for_update`, rândul resursei rămâne blocat până la commit: cererile simultane
+        pentru aceeași resursă se verifică una după alta (suprapunerea și pauza).
+        """
         statement = select(Resource).where(
             Resource.id == resource_id, Resource.deleted_at.is_(None)
         )
+        if for_update:
+            statement = statement.with_for_update(of=Resource).execution_options(
+                populate_existing=True
+            )
         return self._session.scalars(statement).first()
+
+    def find_similar_resources(self, resource: Resource) -> Sequence[Resource]:
+        """Celelalte resurse active din catalog, din aceeași categorie, după id."""
+        statement = (
+            select(Resource)
+            .where(
+                Resource.category_id == resource.category_id,
+                Resource.id != resource.id,
+                Resource.status == "ACTIVE",
+                Resource.deleted_at.is_(None),
+            )
+            .order_by(Resource.id)
+        )
+        return self._session.scalars(statement).all()
+
+    def busy_intervals(
+        self, resource_ids: Sequence[int], start: datetime, end: datetime
+    ) -> dict[int, list[tuple[datetime, datetime, bool]]]:
+        """Intervalele care ocupă resursele date și ating `[start, end)`.
+
+        Fiecare interval are forma `(început, sfârșit, este_rezervare)`: pauza dintre rezervări
+        se aplică doar rezervărilor, nu și mentenanțelor. Regulile sunt cele de la
+        `overlaps_reservation` și `overlaps_maintenance`.
+        """
+        busy: dict[int, list[tuple[datetime, datetime, bool]]] = {
+            resource_id: [] for resource_id in resource_ids
+        }
+        reservations = self._session.execute(
+            select(Reservation.resource_id, Reservation.start_at, Reservation.end_at).where(
+                Reservation.resource_id.in_(resource_ids),
+                Reservation.status.in_(BLOCKING_RESERVATION_STATUSES),
+                Reservation.start_at < end,
+                Reservation.end_at > start,
+            )
+        )
+        for resource_id, busy_start, busy_end in reservations:
+            busy[resource_id].append((busy_start, busy_end, True))
+        maintenance_end = func.coalesce(
+            MaintenanceBlock.ended_at,
+            MaintenanceBlock.end_at,
+            literal("infinity").cast(MaintenanceBlock.end_at.type),
+        )
+        # Sfârșitul se citește fără `infinity`, pe care psycopg nu-l poate întoarce ca datetime.
+        maintenance = self._session.execute(
+            select(
+                MaintenanceBlock.resource_id,
+                MaintenanceBlock.start_at,
+                func.coalesce(MaintenanceBlock.ended_at, MaintenanceBlock.end_at),
+            ).where(
+                MaintenanceBlock.resource_id.in_(resource_ids),
+                MaintenanceBlock.status != "CANCELLED",
+                MaintenanceBlock.start_at < end,
+                maintenance_end > start,
+            )
+        )
+        for resource_id, busy_start, busy_end in maintenance:
+            busy[resource_id].append((busy_start, busy_end or end, False))
+        return busy
 
     def find_blocking_reservations(
         self, resource_id: int, start: datetime, end: datetime
