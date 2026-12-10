@@ -1,5 +1,5 @@
 import math
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
@@ -102,8 +102,11 @@ class ApprovalService:
         resource = reservation.resource
         rule = resource.usage_rule
         required = rule.required_certification_level if rule is not None else None
-        today = datetime.now(LOCAL_TIMEZONE).date()
-        level = self._repository.certification_level(reservation.requester_id, resource.id, today)
+        last_moment = max(reservation.end_at - timedelta(microseconds=1), datetime.now(UTC))
+        valid_on = last_moment.astimezone(LOCAL_TIMEZONE).date()
+        level = self._repository.certification_level(
+            reservation.requester_id, resource.id, valid_on
+        )
         resource_active = resource.status == ResourceStatus.ACTIVE
         certification_valid = required is None or (level is not None and level >= required)
         project_member = self._repository.is_team_member(
