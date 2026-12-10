@@ -1,7 +1,8 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.maintenance.models import MaintenanceBlock
@@ -14,6 +15,23 @@ OPEN_STATUSES = ("SCHEDULED", "ACTIVE")
 
 # Rezervările și cererile pe care o blocare le anulează; `IN_PROGRESS` se tratează separat.
 CANCELLABLE_STATUSES = ("PENDING", "PENDING_ADMIN", "CONFIRMED")
+
+SORTABLE_COLUMNS = {
+    "start": MaintenanceBlock.start_at,
+    "createdAt": MaintenanceBlock.created_at,
+}
+
+
+@dataclass(frozen=True)
+class MaintenanceFilter:
+    """Filtrele istoricului de mentenanță al unei resurse."""
+
+    resource_id: int
+    statuses: tuple[str, ...] = ()
+    start: datetime | None = None
+    end: datetime | None = None
+    sort_field: str = "start"
+    descending: bool = True
 
 
 class MaintenanceRepository:
@@ -98,6 +116,56 @@ class MaintenanceRepository:
         )
         return self._session.scalars(statement).unique().all()
 
+    def cancelled_counts(self, maintenance_ids: Sequence[int]) -> dict[int, int]:
+        """Numărul de rezervări anulate de fiecare blocare."""
+        if not maintenance_ids:
+            return {}
+        rows = self._session.execute(
+            select(Reservation.maintenance_id, func.count())
+            .where(Reservation.maintenance_id.in_(maintenance_ids))
+            .group_by(Reservation.maintenance_id)
+        ).all()
+        return {maintenance_id: count for maintenance_id, count in rows if maintenance_id}
+
+    def has_other_active_block(self, resource_id: int, maintenance_id: int) -> bool:
+        """Dacă resursa mai are o blocare în curs, în afară de cea dată."""
+        statement = select(MaintenanceBlock.id).where(
+            MaintenanceBlock.resource_id == resource_id,
+            MaintenanceBlock.status == "ACTIVE",
+            MaintenanceBlock.id != maintenance_id,
+        )
+        return self._session.scalar(statement.limit(1)) is not None
+
+    def find_page(
+        self, maintenance_filter: MaintenanceFilter, page: int, size: int
+    ) -> tuple[Sequence[MaintenanceBlock], int]:
+        """O pagină din istoricul de mentenanță al resursei și numărul total."""
+        statement = self._filtered(maintenance_filter)
+        total = self._session.scalar(select(func.count()).select_from(statement.subquery()))
+        column = SORTABLE_COLUMNS[maintenance_filter.sort_field]
+        order = column.desc() if maintenance_filter.descending else column.asc()
+        items = self._session.scalars(
+            statement.order_by(order, MaintenanceBlock.id.desc()).offset(page * size).limit(size)
+        ).all()
+        return items, total or 0
+
+    def find_due_transitions(self, now: datetime) -> Sequence[MaintenanceBlock]:
+        """Blocările care trebuie să înceapă sau să se încheie acum (pentru Scheduler)."""
+        statement = (
+            select(MaintenanceBlock)
+            .where(
+                or_(
+                    (MaintenanceBlock.status == "SCHEDULED") & (MaintenanceBlock.start_at <= now),
+                    (MaintenanceBlock.status == "ACTIVE")
+                    & MaintenanceBlock.end_at.is_not(None)
+                    & (MaintenanceBlock.end_at <= now),
+                )
+            )
+            .order_by(MaintenanceBlock.start_at)
+            .with_for_update(skip_locked=True)
+        )
+        return self._session.scalars(statement).all()
+
     def add(self, block: MaintenanceBlock) -> None:
         """Adaugă blocarea și obține id-ul ei, înainte de anularea rezervărilor."""
         self._session.add(block)
@@ -110,3 +178,21 @@ class MaintenanceRepository:
     def commit(self) -> None:
         """Salvează blocarea, rezervările anulate și notificările, într-o singură tranzacție."""
         self._session.commit()
+
+    @staticmethod
+    def _filtered(maintenance_filter: MaintenanceFilter) -> Select[MaintenanceBlock]:
+        statement = select(MaintenanceBlock).where(
+            MaintenanceBlock.resource_id == maintenance_filter.resource_id
+        )
+        if maintenance_filter.statuses:
+            statement = statement.where(MaintenanceBlock.status.in_(maintenance_filter.statuses))
+        if maintenance_filter.start is not None:
+            statement = statement.where(
+                or_(
+                    MaintenanceBlock.end_at.is_(None),
+                    MaintenanceBlock.end_at > maintenance_filter.start,
+                )
+            )
+        if maintenance_filter.end is not None:
+            statement = statement.where(MaintenanceBlock.start_at < maintenance_filter.end)
+        return statement

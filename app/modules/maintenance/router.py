@@ -2,16 +2,20 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Request, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
+from pydantic import AwareDatetime
 from sqlalchemy.orm import Session
 
 from app.db.session import get_session
 from app.modules.auth.dependencies import CurrentUser
-from app.modules.maintenance.repository import MaintenanceRepository
+from app.modules.maintenance.repository import MaintenanceFilter, MaintenanceRepository
 from app.modules.maintenance.schemas import (
+    MaintenanceBlockOut,
+    MaintenanceBlockPage,
     MaintenancePreview,
     MaintenanceRequest,
     MaintenanceResult,
+    MaintenanceStatus,
 )
 from app.modules.maintenance.service import MaintenanceService
 from app.modules.notifications.service import NotificationService, get_notification_service
@@ -52,6 +56,34 @@ def preview_maintenance(
     return service.preview(resource_id, body)
 
 
+@router.get("/resources/{resource_id}/maintenance", responses=RESPONSES)
+def list_maintenance(  # noqa: PLR0913 - parametrii de filtrare din rrm-api.yaml
+    resource_id: ResourceId,
+    service: Service,
+    statuses: Annotated[list[MaintenanceStatus] | None, Query(alias="status")] = None,
+    start: Annotated[AwareDatetime | None, Query(alias="from")] = None,
+    end: Annotated[AwareDatetime | None, Query(alias="to")] = None,
+    page: Annotated[int, Query(ge=0)] = 0,
+    size: Annotated[int, Query(ge=1, le=100)] = 20,
+    sort: Annotated[str, Query(pattern=r"^(start|createdAt)(,(asc|desc))?$")] = "start,desc",
+) -> MaintenanceBlockPage:
+    """Istoricul blocărilor resursei, implicit de la cea mai recentă.
+
+    Orice utilizator autentificat; motivul și numărul de rezervări anulate doar pentru
+    administratorul resursei și `SYSTEM_ADMIN`.
+    """
+    sort_field, _, direction = sort.partition(",")
+    maintenance_filter = MaintenanceFilter(
+        resource_id=resource_id,
+        statuses=tuple(dict.fromkeys(statuses or ())),
+        start=start,
+        end=end,
+        sort_field=sort_field,
+        descending=direction != "asc",
+    )
+    return service.list_blocks(maintenance_filter, page, size)
+
+
 @router.post(
     "/resources/{resource_id}/maintenance",
     status_code=status.HTTP_201_CREATED,
@@ -84,3 +116,36 @@ def get_maintenance(
 ) -> MaintenanceResult:
     """Blocarea, cu rezervările anulate. Roluri: administratorul resursei, `SYSTEM_ADMIN`."""
     return service.get(resource_id, maintenance_id)
+
+
+@router.put("/resources/{resource_id}/maintenance/{maintenance_id}", responses=RESPONSES)
+def update_maintenance(
+    resource_id: ResourceId,
+    maintenance_id: MaintenanceId,
+    body: MaintenanceRequest,
+    service: Service,
+) -> MaintenanceResult:
+    """Modifică o blocare programată sau în curs; una încheiată sau anulată întoarce 409.
+
+    Rol: administratorul resursei.
+    """
+    return service.update(resource_id, maintenance_id, body)
+
+
+@router.post("/resources/{resource_id}/maintenance/{maintenance_id}/end", responses=RESPONSES)
+def end_maintenance(
+    resource_id: ResourceId, maintenance_id: MaintenanceId, service: Service
+) -> MaintenanceBlockOut:
+    """Încheie acum o blocare în curs (și reactivează o resursă defectă).
+
+    Rol: administratorul resursei.
+    """
+    return service.end(resource_id, maintenance_id)
+
+
+@router.post("/resources/{resource_id}/maintenance/{maintenance_id}/cancel", responses=RESPONSES)
+def cancel_maintenance(
+    resource_id: ResourceId, maintenance_id: MaintenanceId, service: Service
+) -> MaintenanceBlockOut:
+    """Anulează o blocare programată. Rol: administratorul resursei."""
+    return service.cancel(resource_id, maintenance_id)
