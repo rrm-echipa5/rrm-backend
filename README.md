@@ -73,6 +73,20 @@ createdb rrm
 psql -d rrm -f db/schema.sql -f db/seed.sql
 ```
 
+### Instalare în producție (fără date de test)
+
+Pentru livrarea la beneficiar (KAN-207), baza de date se inițializează cu `db/production.sql` în loc de `db/seed.sql`: conține doar categoriile de resurse (`resource_categories`) și setările globale implicite (`app_settings`), fără utilizatori, resurse sau rezervări de test. Contul inițial `SYSTEM_ADMIN` se creează apoi cu `scripts/create_admin.py`:
+
+```bash
+createdb rrm
+psql -d rrm -f db/schema.sql -f db/production.sql
+uv run alembic stamp 0001
+uv run alembic upgrade head
+uv run python -m scripts.create_admin --name "Administrator RRM" --email admin@institutie.ro
+```
+
+Pentru un container Docker curat de producție (fără `seed.sql`), se montează doar `db/schema.sql` și `db/production.sql` în `/docker-entrypoint-initdb.d/`, se setează `RRM_JWT_SECRET` (minim 32 de caractere) și `RRM_RESERVATION_JOBS_ENABLED=true`, apoi se verifică `GET /api/health` (`{"status": "ok", "database": "ok"}`) și autentificarea cu contul de administrator creat mai sus.
+
 ### Migrări
 
 Odată cu KAN-85 (#10), schema e descrisă în trei locuri care trebuie să rămână identice: `db/schema.sql`, modelele SQLAlchemy (`app/modules/*/models.py`) și migrările Alembic (`migrations/`). `db/schema.sql` rămâne scriptul din care docker compose și CI creează baza cu datele de test, iar CI le leagă pe toate trei: `tests/test_models_schema.py` compară modelele cu baza din `schema.sql`, iar `alembic check` compară migrările cu modelele, pe o bază goală. O modificare a schemei atinge deci toate trei locurile.
