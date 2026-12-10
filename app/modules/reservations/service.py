@@ -12,6 +12,7 @@ from app.core.errors import (
     SlotUnavailableError,
 )
 from app.modules.notifications.models import Notification, NotificationChannel, NotificationType
+from app.modules.notifications.service import NotificationService
 from app.modules.projects.models import Project
 from app.modules.reservations.models import Reservation, ReservationStatus
 from app.modules.reservations.repository import (
@@ -98,6 +99,13 @@ def _last_day(end: datetime, now: datetime) -> date:
     return last_moment.astimezone(LOCAL_TIMEZONE).date()
 
 
+def _interval(start: datetime, end: datetime) -> str:
+    """Intervalul în ora României, ca în mesaje: `11.11.2026, 14:00-15:30`."""
+    local_start = start.astimezone(LOCAL_TIMEZONE)
+    local_end = end.astimezone(LOCAL_TIMEZONE)
+    return f"{local_start:%d.%m.%Y, %H:%M}-{local_end:%H:%M}"
+
+
 def format_minutes(minutes: int) -> str:
     """Durata pentru mesaje: `30 min`, `2 h`, `1 h 30 min`."""
     hours, rest = divmod(minutes, MINUTES_PER_HOUR)
@@ -123,11 +131,19 @@ class ReservationService:
     Args:
         repository: Accesul la rezervările din baza de date.
         current_user_id: Id-ul utilizatorului care face cererea.
+        notifications: Notification Service pentru coordonator (KAN-75); fără el, crearea
+            unei cereri nu trimite notificări.
     """
 
-    def __init__(self, repository: ReservationRepository, current_user_id: int) -> None:
+    def __init__(
+        self,
+        repository: ReservationRepository,
+        current_user_id: int,
+        notifications: NotificationService | None = None,
+    ) -> None:
         self._repository = repository
         self._current_user_id = current_user_id
+        self._notifications = notifications
         self._current_role: Role | None = None
 
     @property
@@ -377,9 +393,15 @@ class ReservationService:
         self._check_resource_and_duration(resource, rules, request, now)
         self._check_availability(resource, rules, request)
         self._check_certification(resource, rules, request, now)
-        self._check_project(project, request)
+        coordinator_id = project.team.coordinator_id
+        try:
+            self._check_project(project, request)
+        except BusinessRuleError as error:
+            if error.code == "BUDGET_EXCEEDED":
+                self._notify_budget_exceeded(coordinator_id, resource, project, request)
+            raise
         confirmed = resource.approval_flow == ApprovalFlow.AUTO or (
-            project.team.coordinator_id == self._current_user_id
+            coordinator_id == self._current_user_id
         )
         reservation = Reservation(
             resource_id=resource.id,
@@ -395,10 +417,53 @@ class ReservationService:
             ),
         )
         try:
-            self._repository.add_and_commit(reservation)
+            self._repository.add_and_flush(reservation)
         except OverlapError as error:
             raise self._slot_conflict(resource, request) from error
+        if not confirmed and self._notifications is not None:
+            self._notifications.notify(
+                coordinator_id,
+                NotificationType.APPROVAL_REQUIRED,
+                f"Cerere nouă: {resource.name}",
+                f"{self._requester_name()} a cerut {resource.name} pe "
+                f"{_interval(request.start, request.end)}, pentru proiectul {project.title}.",
+                reservation_id=reservation.id,
+                email=True,
+            )
+        self._repository.commit_and_refresh(reservation)
         return self._to_out(reservation)
+
+    def _notify_budget_exceeded(
+        self,
+        coordinator_id: int,
+        resource: Resource,
+        project: Project,
+        request: ReservationCreateRequest,
+    ) -> None:
+        """Anunță coordonatorul că bugetul proiectului nu mai acoperă cererea respinsă (KAN-75).
+
+        Cererea nu se salvează: tranzacția ei se anulează (eliberând resursa blocată), iar
+        notificarea se salvează separat. Coordonatorul care cere el însuși vede deja eroarea.
+        Un răspuns de eroare nu rulează sarcinile de fundal, așa că e-mailul îl trimite jobul
+        de reîncercare, la următoarea rulare.
+        """
+        if self._notifications is None or coordinator_id == self._current_user_id:
+            return
+        title = f"Buget depășit: {project.title}"
+        body = (
+            f"{self._requester_name()} a cerut {resource.name} pe "
+            f"{_interval(request.start, request.end)}, dar bugetul proiectului {project.title} "
+            "nu mai acoperă cererea."
+        )
+        self._repository.rollback()
+        self._notifications.notify(
+            coordinator_id, NotificationType.BUDGET_EXCEEDED, title, body, email=True
+        )
+        self._repository.commit()
+
+    def _requester_name(self) -> str:
+        user = self._repository.find_user(self._current_user_id)
+        return user.name if user is not None else f"Utilizatorul {self._current_user_id}"
 
     @staticmethod
     def _check_resource_and_duration(

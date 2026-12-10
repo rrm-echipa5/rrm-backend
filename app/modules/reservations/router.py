@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import PROBLEM_MEDIA_TYPE, FieldError, Problem, ValidationFailedError
 from app.db.session import get_session
 from app.modules.auth.dependencies import CurrentUser
+from app.modules.notifications.service import NotificationService, get_notification_service
 from app.modules.reservations.models import ReservationStatus
 from app.modules.reservations.repository import ReservationFilter, ReservationRepository
 from app.modules.reservations.schemas import (
@@ -34,9 +35,10 @@ MAX_RANGE_SETTING = "calendar.maxRangeDays"
 def get_reservation_service(
     session: Annotated[Session, Depends(get_session)],
     user: CurrentUser,
+    notifications: Annotated[NotificationService, Depends(get_notification_service)],
 ) -> ReservationService:
     """Serviciul de rezervări pentru utilizatorul autentificat (fără token valid: 401)."""
-    return ReservationService(ReservationRepository(session), user.id)
+    return ReservationService(ReservationRepository(session), user.id, notifications)
 
 
 Service = Annotated[ReservationService, Depends(get_reservation_service)]

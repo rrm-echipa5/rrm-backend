@@ -92,6 +92,10 @@ uv run alembic upgrade head
 uv run alembic check             # "No new upgrade operations detected."
 ```
 
+### Stocarea fișierelor
+
+Manualele PDF și pozele resurselor se salvează în folderul din `RRM_FILE_STORAGE_DIR` (implicit `storage/`, ignorat de git); în tabelul `resource_files` rămân doar metadatele. Fișierele din `db/seed.sql` au doar metadate, deci descărcarea lor întoarce 404 până se încarcă din nou.
+
 ## Endpoint-uri
 
 Toate căile au prefixul `/api`. Coloana „Tichet” arată unde a fost adăugat fiecare endpoint. Anularea (KAN-78), calendarul (KAN-70) și certificările (KAN-154) ajung în `main` odată cu PR-urile lor.
@@ -110,6 +114,10 @@ Toate căile au prefixul `/api`. Coloana „Tichet” arată unde a fost adăuga
 | `GET /reservations/{reservationId}` | Detaliile rezervării, cu istoricul aprobărilor | KAN-77 |
 | `POST /reservations/{reservationId}/cancel` | Anulează o cerere în așteptare sau o rezervare confirmată; 409 `INVALID_STATE` altfel | KAN-78 |
 | `GET /users/me/certifications` | Certificările mele, cu starea `ACTIVE`, `EXPIRED` sau `REVOKED` | KAN-154 |
+| `GET /resources/{resourceId}/files` | Manualele PDF și pozele resursei | KAN-89 |
+| `POST /resources/{resourceId}/files` | Încarcă un manual (PDF) sau o poză (JPEG / PNG / WebP) de cel mult 20 MB, multipart cu `file`, `type` și `title`; tipul se verifică după conținut | KAN-89 |
+| `GET /resources/{resourceId}/files/{fileId}` | Descarcă fișierul, cu tipul lui | KAN-89 |
+| `DELETE /resources/{resourceId}/files/{fileId}` | Șterge un manual sau o poză | KAN-89 |
 
 Erorile au corp `application/problem+json`, cu un `code` stabil (`VALIDATION_FAILED`, `NOT_FOUND`, `ACCESS_DENIED`, `RESOURCE_HAS_RESERVATIONS`, `INVALID_STATE`) și, la validare, lista `errors` cu câmpurile greșite.
 

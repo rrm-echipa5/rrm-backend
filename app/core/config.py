@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -40,6 +41,9 @@ class Settings(BaseSettings):
     smtp_starttls: bool = True
     smtp_from: str = "Research Resource Manager <no-reply@rrm.local>"
     smtp_timeout_seconds: float = 10.0
+    # Folderul stocării de fișiere (diagrama de componente 5.3): manualele PDF și pozele
+    # resurselor (KAN-89). În tabelul `resource_files` rămân doar metadatele.
+    file_storage_dir: Path = Path("storage")
 
 
 @lru_cache

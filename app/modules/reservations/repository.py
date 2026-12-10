@@ -161,22 +161,29 @@ class ReservationRepository:
         )
         return bool(self._session.scalar(statement))
 
-    def add_and_commit(self, reservation: Reservation) -> None:
-        """Salvează rezervarea nouă și o reîncarcă.
+    def add_and_flush(self, reservation: Reservation) -> None:
+        """Trimite rezervarea nouă în baza de date (fără commit), ca să primească id-ul.
 
         Raises:
             OverlapError: O cerere simultană a ocupat între timp intervalul.
         """
         self._session.add(reservation)
         try:
-            self._session.commit()
+            self._session.flush()
         except IntegrityError as error:
             self._session.rollback()
             diag = getattr(error.orig, "diag", None)
             if getattr(diag, "constraint_name", None) == NO_OVERLAP_CONSTRAINT:
                 raise OverlapError from error
             raise
-        self._session.refresh(reservation)
+
+    def commit(self) -> None:
+        """Salvează modificările."""
+        self._session.commit()
+
+    def rollback(self) -> None:
+        """Anulează modificările și eliberează blocările tranzacției."""
+        self._session.rollback()
 
     def add_notifications(self, notifications: Sequence[Notification]) -> None:
         """Adaugă notificările; se salvează la următorul commit."""
