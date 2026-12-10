@@ -208,7 +208,14 @@ class MaintenanceService:
         notices = MaintenanceNotices(
             self._repository.session, self._notifications, email=request.notify_by_email
         )
-        previous = list(self._repository.find_cancelled_by(block.id))
+        old_start, old_end = block.start_at, block.end_at
+        # Doar rezervările acoperite de intervalul vechi și eliberate acum de cel nou; cele
+        # eliberate la o modificare anterioară au fost deja anunțate.
+        previous = [
+            reservation
+            for reservation in self._repository.find_cancelled_by(block.id)
+            if _overlaps(reservation, old_start, old_end)
+        ]
         block.work_type = request.work_type.value
         block.reason = request.reason
         applied = self._apply(resource, block, request, notices, now, new=False)

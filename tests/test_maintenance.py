@@ -531,6 +531,21 @@ def test_shortening_frees_the_interval_and_tells_the_affected_users(
     assert "Interval eliberat: Spectrometru Raman" in titles
 
 
+def test_a_freed_interval_is_announced_only_once(client: TestClient, db_session: Session) -> None:
+    add_reservation(db_session, at("15:00"), at("16:00"))
+    block = create(client)
+    client.put(f"{BASE}/{block['id']}", json=body(end=at("12:00")))
+    before = len(notices(db_session, STUDENT_ANA))
+
+    response = client.put(
+        f"{BASE}/{block['id']}", json=body(end=at("12:00"), reason="Alt motiv, același interval.")
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["notificationsQueued"] == 0
+    assert len(notices(db_session, STUDENT_ANA)) == before
+
+
 def test_cancelling_a_scheduled_block_frees_it(client: TestClient, db_session: Session) -> None:
     add_reservation(db_session, at("09:00"), at("11:00"))
     block = create(client)
