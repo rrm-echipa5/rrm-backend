@@ -153,12 +153,17 @@ class ConflictError(ApiError):
 class SlotUnavailableError(ApiError):
     """Intervalul cerut e ocupat (409 `SLOT_UNAVAILABLE`, `SlotConflictProblem`).
 
-    Sloturile alternative vin cu KAN-74; până atunci lista e goală.
+    Args:
+        detail: Mesajul pentru utilizator.
+        alternative_slots: Sloturile libere propuse, deja în forma JSON (`AlternativeSlot`).
     """
 
-    def __init__(self, detail: str) -> None:
+    def __init__(self, detail: str, alternative_slots: list[dict[str, Any]] | None = None) -> None:
         super().__init__(
-            HTTPStatus.CONFLICT, "SLOT_UNAVAILABLE", detail, extra={"alternativeSlots": []}
+            HTTPStatus.CONFLICT,
+            "SLOT_UNAVAILABLE",
+            detail,
+            extra={"alternativeSlots": alternative_slots or []},
         )
 
 
