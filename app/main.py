@@ -15,6 +15,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.certifications.router import router as certifications_router
 from app.modules.dashboard.router import router as dashboard_router
 from app.modules.maintenance.router import router as maintenance_router
+from app.modules.maintenance.scheduler import maintenance_lifespan
 from app.modules.notifications.router import router as notifications_router
 from app.modules.notifications.scheduler import email_retry_lifespan
 from app.modules.reservations.router import router as reservations_router
@@ -37,8 +38,12 @@ class HealthStatus(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Joburile de fundal: reîncercarea e-mailurilor și închiderea rezervărilor rămase în urmă."""
-    async with email_retry_lifespan(app), reservation_jobs_lifespan(app):
+    """Joburile de fundal: reîncercarea e-mailurilor, rezervările rămase în urmă și mentenanța."""
+    async with (
+        email_retry_lifespan(app),
+        reservation_jobs_lifespan(app),
+        maintenance_lifespan(app),
+    ):
         yield
 
 
