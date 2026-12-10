@@ -10,6 +10,7 @@ from app.core.errors import (
     NotFoundError,
     ValidationFailedError,
 )
+from app.modules.certifications.schemas import certification_from_row
 from app.modules.resources.file_service import to_file_out
 from app.modules.resources.models import (
     DEFAULT_BREAK_BETWEEN_MINUTES,
@@ -25,14 +26,12 @@ from app.modules.resources.schemas import (
     PageMeta,
     ResourceCategoryOut,
     ResourceDetail,
-    ResourceRef,
     ResourceStatus,
     ResourceSummary,
     ResourceSummaryPage,
     ResourceWriteRequest,
     UsageRuleOut,
     UsageRuleUpdateRequest,
-    UserRef,
 )
 from app.modules.users.models import Role
 
@@ -71,22 +70,7 @@ class ResourceService:
     def list_my_certifications(self) -> list[CertificationOut]:
         """Întoarce certificările utilizatorului curent, pentru toate resursele."""
         return [
-            CertificationOut(
-                id=row["id"],
-                user=UserRef(id=row["user_id"], name=row["user_name"], email=row["user_email"]),
-                resource=ResourceRef(id=row["resource_id"], name=row["resource_name"]),
-                level=row["level"],
-                status=row["status"],
-                granted_at=row["granted_at"],
-                granted_by=UserRef(
-                    id=row["granted_by_id"],
-                    name=row["granted_by_name"],
-                    email=row["granted_by_email"],
-                ),
-                expires_at=row["expires_at"],
-                revoked_at=row["revoked_at"],
-                revoke_reason=row["revoke_reason"],
-            )
+            certification_from_row(row)
             for row in self._repository.list_user_certifications(self._current_user_id)
         ]
 
