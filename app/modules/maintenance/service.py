@@ -1,7 +1,7 @@
 """Blocarea resurselor pentru mentenanță (cazul de utilizare 2.3, diagrama de secvențe 6.3)."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 
@@ -14,15 +14,18 @@ from app.core.errors import (
     ValidationFailedError,
 )
 from app.modules.maintenance.models import MaintenanceBlock
+from app.modules.maintenance.notices import MaintenanceNotices
 from app.modules.maintenance.repository import (
     CANCELLABLE_STATUSES,
     MaintenanceRepository,
 )
 from app.modules.maintenance.schemas import (
     AffectedReservation,
+    InProgressHandling,
     MaintenanceBlockOut,
     MaintenancePreview,
     MaintenanceRequest,
+    MaintenanceResult,
     MaintenanceStatus,
     WorkType,
 )
@@ -30,11 +33,15 @@ from app.modules.notifications.service import NotificationService
 from app.modules.reservations.models import Reservation
 from app.modules.reservations.schemas import ProjectRef
 from app.modules.resources.models import Resource
-from app.modules.resources.schemas import ResourceRef, UserRef
+from app.modules.resources.schemas import ResourceRef, ResourceStatus, UserRef
+from app.modules.users.models import Role
 
 # O blocare care începe „acum” ajunge la server cu câteva secunde întârziere; până la 5 minute
 # în urmă, începutul nu e considerat în trecut, iar blocarea pornește imediat (`ACTIVE`).
 START_NOW_TOLERANCE = timedelta(minutes=5)
+
+# Motivul anulării se salvează în rezervare, cu limita coloanei `cancel_reason`.
+CANCEL_REASON_LENGTH = 500
 
 
 class MaintenanceOverlapError(ApiError):
@@ -55,6 +62,14 @@ class _Affected:
 
     reservations: Sequence[Reservation]
     in_progress: Reservation | None
+
+
+@dataclass
+class _Applied:
+    """Rezultatul aplicării unei blocări: rezervările anulate și notificările trimise."""
+
+    cancelled: list[AffectedReservation] = field(default_factory=list)
+    queued: int = 0
 
 
 class MaintenanceService:
@@ -102,6 +117,111 @@ class MaintenanceService:
             total_hours_returned=sum(item.hours_returned for item in cancelled),
         )
 
+    # --- KAN-96: blocarea --------------------------------------------------------------------
+
+    def create(self, resource_id: int, request: MaintenanceRequest) -> MaintenanceResult:
+        """Salvează blocarea și anulează rezervările din interval, într-o singură tranzacție.
+
+        Notificările pleacă după commit; o eroare la e-mail nu anulează blocarea.
+        """
+        resource = self._get_resource_to_manage(resource_id, for_update=True)
+        now = datetime.now(UTC)
+        self._validate_interval(request.start, request.end, now)
+        self._check_overlap(resource, request.start, request.end)
+        block = MaintenanceBlock(
+            resource_id=resource.id,
+            work_type=request.work_type.value,
+            start_at=request.start,
+            end_at=request.end,
+            reason=request.reason,
+            status=MaintenanceStatus.SCHEDULED.value,
+            created_by=self._current_user_id,
+        )
+        notices = MaintenanceNotices(
+            self._repository.session, self._notifications, email=request.notify_by_email
+        )
+        applied = self._apply(resource, block, request, notices, now, new=True)
+        self._repository.commit()
+        return MaintenanceResult(
+            maintenance=self._to_out(block, resource, full=True),
+            cancelled_reservations=applied.cancelled,
+            notifications_queued=applied.queued,
+        )
+
+    def get(self, resource_id: int, maintenance_id: int) -> MaintenanceResult:
+        """Blocarea, cu rezervările și cererile anulate din cauza ei."""
+        resource = self._get_resource_to_view(resource_id)
+        block = self._get_block(resource_id, maintenance_id)
+        cancelled = self._repository.find_cancelled_by(block.id)
+        return MaintenanceResult(
+            maintenance=self._to_out(block, resource, full=True),
+            cancelled_reservations=[self._cancelled_out(item) for item in cancelled],
+        )
+
+    # --- Aplicarea blocării ------------------------------------------------------------------
+
+    def _apply(
+        self,
+        resource: Resource,
+        block: MaintenanceBlock,
+        request: MaintenanceRequest,
+        notices: MaintenanceNotices,
+        now: datetime,
+        *,
+        new: bool,
+    ) -> _Applied:
+        """Tratează sesiunea în desfășurare, salvează intervalul și anulează rezervările din el."""
+        start = request.start
+        affected = self._affected(resource.id, start, request.end)
+        interrupted = None
+        if affected.in_progress is not None:
+            start, interrupted = self._handle_in_progress(affected.in_progress, request, now)
+            affected = self._affected(resource.id, start, request.end)
+        block.start_at = start
+        block.end_at = request.end
+        if new:
+            if start <= now:
+                block.status = MaintenanceStatus.ACTIVE.value
+            self._repository.add(block)
+        if block.status == MaintenanceStatus.ACTIVE:
+            resource.status = (
+                ResourceStatus.MAINTENANCE if request.end is not None else ResourceStatus.FAULTY
+            )
+        applied = _Applied()
+        for reservation in affected.reservations:
+            applied.cancelled.append(self._to_affected(reservation))
+            reservation.status = "CANCELLED"
+            reservation.cancelled_at = now
+            reservation.cancelled_by_id = self._current_user_id
+            reservation.cancel_reason = f"Mentenanță: {block.reason}"[:CANCEL_REASON_LENGTH]
+            reservation.maintenance_id = block.id
+        # Sloturile alternative se caută după ce blocarea și anulările sunt în tranzacție.
+        self._repository.flush()
+        for reservation in affected.reservations:
+            notices.cancelled(reservation, block, resource)
+        if interrupted is not None:
+            notices.interrupted(interrupted, block, resource)
+        applied.queued = notices.queued
+        return applied
+
+    def _handle_in_progress(
+        self, session: Reservation, request: MaintenanceRequest, now: datetime
+    ) -> tuple[datetime, Reservation | None]:
+        """Amână începutul după sesiune sau încheie sesiunea acum (`inProgressHandling`)."""
+        if request.in_progress_handling is None:
+            raise BusinessRuleError(
+                "SESSION_IN_PROGRESS",
+                f"{session.requester.name} folosește resursa acum, până la "
+                f"{session.end_at:%H:%M}. Alege dacă amâni mentenanța sau întrerupi sesiunea.",
+            )
+        if request.in_progress_handling == InProgressHandling.POSTPONE_START:
+            if request.end is not None and request.end <= session.end_at:
+                self._end_before_start("Sesiunea în desfășurare se termină după mentenanță.")
+            return session.end_at, None
+        session.status = "COMPLETED"
+        session.check_out_at = now
+        return request.start, session
+
     # --- Verificări --------------------------------------------------------------------------
 
     def _affected(self, resource_id: int, start: datetime, end: datetime | None) -> _Affected:
@@ -144,6 +264,28 @@ class MaintenanceService:
             raise ForbiddenError("Doar administratorul resursei o poate bloca pentru mentenanță.")
         return resource
 
+    def _get_resource_to_view(self, resource_id: int) -> Resource:
+        resource = self._repository.find_resource(resource_id)
+        if resource is None:
+            raise NotFoundError(f"Resursa {resource_id} nu există.")
+        if not self._can_view_details(resource):
+            raise ForbiddenError("Doar administratorul resursei vede detaliile mentenanței.")
+        return resource
+
+    def _can_view_details(self, resource: Resource) -> bool:
+        if resource.administrator_id == self._current_user_id:
+            return True
+        user = self._repository.find_user(self._current_user_id)
+        return user is not None and user.role == Role.SYSTEM_ADMIN
+
+    def _get_block(self, resource_id: int, maintenance_id: int) -> MaintenanceBlock:
+        block = self._repository.find_block(resource_id, maintenance_id)
+        if block is None:
+            raise NotFoundError(
+                f"Mentenanța {maintenance_id} nu există pentru resursa {resource_id}."
+            )
+        return block
+
     def _to_affected(self, reservation: Reservation) -> AffectedReservation:
         """Rezervarea afectată, în forma din API; orele revin doar pentru cele confirmate."""
         coordinator = self._repository.find_user(reservation.project.team.coordinator_id)
@@ -159,6 +301,13 @@ class MaintenanceService:
             status=reservation.status,
             hours_returned=float(reservation.hours) if reservation.status == "CONFIRMED" else 0,
         )
+
+    def _cancelled_out(self, reservation: Reservation) -> AffectedReservation:
+        """Rezervarea anulată de blocare; orele returnate sunt cele ale rezervării confirmate."""
+        affected = self._to_affected(reservation)
+        affected.status = "CANCELLED"
+        affected.hours_returned = float(reservation.hours)
+        return affected
 
     def _to_out(
         self, block: MaintenanceBlock, resource: Resource, *, full: bool, count: int | None = None
