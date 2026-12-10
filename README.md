@@ -125,6 +125,8 @@ Toate căile au prefixul `/api`. Coloana „Tichet” arată unde a fost adăuga
 | `PUT /resources/{resourceId}/certifications/{certificationId}` | Schimbă nivelul sau data de expirare (și prelungește una expirată); 409 dacă e retrasă | KAN-93 |
 | `POST /resources/{resourceId}/certifications/{certificationId}/revoke` | Retrage certificarea, cu motiv; utilizatorul e notificat | KAN-93 |
 | `POST /resources/{resourceId}/maintenance/preview` | Rezervările și cererile pe care o blocare le-ar anula, orele returnate și sesiunea în desfășurare, fără să salveze nimic; 409 `MAINTENANCE_OVERLAP`, 422 `INTERVAL_IN_PAST` | KAN-95 |
+| `POST /resources/{resourceId}/maintenance` | Blochează resursa: anulează rezervările și cererile din interval (orele revin în buget) și îi notifică pe solicitanți și pe coordonatori, cu sloturi alternative; `inProgressHandling` pentru sesiunea în desfășurare | KAN-96 |
+| `GET /resources/{resourceId}/maintenance/{maintenanceId}` | Blocarea, cu rezervările anulate din cauza ei | KAN-96 |
 
 Erorile au corp `application/problem+json`, cu un `code` stabil (`VALIDATION_FAILED`, `NOT_FOUND`, `ACCESS_DENIED`, `RESOURCE_HAS_RESERVATIONS`, `INVALID_STATE`) și, la validare, lista `errors` cu câmpurile greșite.
 

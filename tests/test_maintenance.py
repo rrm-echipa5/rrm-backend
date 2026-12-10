@@ -258,3 +258,196 @@ def test_unknown_resource_returns_404(client: TestClient) -> None:
     response = client.post(f"/api/resources/{UNKNOWN_ID}/maintenance/preview", json=body())
 
     assert response.status_code == 404
+
+
+# --- KAN-96: blocarea --------------------------------------------------------------------
+
+
+def test_block_without_affected_reservations_is_scheduled(
+    client: TestClient, db_session: Session
+) -> None:
+    response = client.post(BASE, json=body())
+
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["maintenance"]["status"] == "SCHEDULED"
+    assert result["maintenance"]["workType"] == "CALIBRATION"
+    assert result["maintenance"]["createdBy"]["id"] == ADMIN_MIHAI
+    assert result["cancelledReservations"] == []
+    assert result["notificationsQueued"] == 0
+    assert response.headers["Location"].endswith(f"{BASE}/{result['maintenance']['id']}")
+    assert resource_status(db_session) == "ACTIVE"
+
+
+def test_block_cancels_reservations_returns_hours_and_notifies(
+    client: TestClient, db_session: Session
+) -> None:
+    confirmed = add_reservation(db_session, at("09:00"), at("11:00"))
+    pending = add_reservation(db_session, at("13:00"), at("14:00"), "PENDING", STUDENT_IOANA)
+    before = remaining_hours(db_session)
+
+    response = client.post(BASE, json=body())
+
+    assert response.status_code == 201, response.text
+    result = response.json()
+    block_id = result["maintenance"]["id"]
+    assert [item["id"] for item in result["cancelledReservations"]] == [confirmed, pending]
+    for reservation_id in (confirmed, pending):
+        row = reservation(db_session, reservation_id)
+        assert row["status"] == "CANCELLED"
+        assert row["maintenance_id"] == block_id
+        assert row["cancel_reason"] == "Mentenanță: Calibrarea laserului de 532 nm."
+    assert remaining_hours(db_session) == before + 2
+    # Ana, Ioana și coordonatorul lor, Andrei (o dată pentru fiecare rezervare).
+    assert result["notificationsQueued"] == 4
+    ana = notices(db_session, STUDENT_ANA)
+    assert len(ana) == 1
+    assert "Calibrarea laserului" in ana[0].body
+    assert "Intervale libere propuse" in ana[0].body
+    assert len(notices(db_session, COORDINATOR_ANDREI)) == 2
+    assert len(notices(db_session, STUDENT_ANA, "EMAIL")) == 1
+
+
+def test_block_without_email_sends_only_in_app_notices(
+    client: TestClient, db_session: Session
+) -> None:
+    add_reservation(db_session, at("09:00"), at("11:00"))
+
+    client.post(BASE, json=body(notifyByEmail=False))
+
+    assert len(notices(db_session, STUDENT_ANA)) == 1
+    assert notices(db_session, STUDENT_ANA, "EMAIL") == []
+
+
+def test_failing_email_does_not_undo_the_block(
+    client: TestClient, db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class BrokenSmtp:
+        def send(self, to: str, subject: str, body: str) -> None:
+            raise OSError("Serverul SMTP nu răspunde.")
+
+    monkeypatch.setattr("app.modules.notifications.outbox.get_email_sender", BrokenSmtp)
+    reservation_id = add_reservation(db_session, at("09:00"), at("11:00"))
+
+    response = client.post(BASE, json=body())
+
+    assert response.status_code == 201, response.text
+    assert reservation(db_session, reservation_id)["status"] == "CANCELLED"
+    email = notices(db_session, STUDENT_ANA, "EMAIL")[0]
+    assert email.sent_at is None
+
+
+def test_block_starting_now_is_active_and_puts_the_resource_in_maintenance(
+    client: TestClient, db_session: Session
+) -> None:
+    now = datetime.now(UTC)
+
+    response = client.post(BASE, json=body(start=iso(now), end=iso(now + timedelta(hours=2))))
+
+    assert response.status_code == 201, response.text
+    assert response.json()["maintenance"]["status"] == "ACTIVE"
+    assert resource_status(db_session) == "MAINTENANCE"
+
+
+def test_block_without_end_starting_now_marks_the_resource_faulty(
+    client: TestClient, db_session: Session
+) -> None:
+    response = client.post(BASE, json=body(start=iso(datetime.now(UTC)), end=None))
+
+    assert response.status_code == 201, response.text
+    assert resource_status(db_session) == "FAULTY"
+
+
+def test_session_in_progress_needs_a_choice(client: TestClient, db_session: Session) -> None:
+    now = datetime.now(UTC)
+    add_reservation(
+        db_session, iso(now - timedelta(minutes=30)), iso(now + timedelta(hours=1)), "IN_PROGRESS"
+    )
+
+    response = client.post(BASE, json=body(start=iso(now), end=iso(now + timedelta(hours=4))))
+
+    assert response.status_code == 422
+    assert response.json()["code"] == "SESSION_IN_PROGRESS"
+
+
+def test_postpone_start_moves_the_block_after_the_session(
+    client: TestClient, db_session: Session
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    session_end = now + timedelta(hours=1)
+    session_id = add_reservation(
+        db_session, iso(now - timedelta(minutes=30)), iso(session_end), "IN_PROGRESS"
+    )
+
+    response = client.post(
+        BASE,
+        json=body(
+            start=iso(now), end=iso(now + timedelta(hours=4)), inProgressHandling="POSTPONE_START"
+        ),
+    )
+
+    assert response.status_code == 201, response.text
+    block = response.json()["maintenance"]
+    assert datetime.fromisoformat(block["start"]) == session_end
+    assert block["status"] == "SCHEDULED"
+    assert reservation(db_session, session_id)["status"] == "IN_PROGRESS"
+
+
+def test_interrupt_ends_the_session_and_notifies_the_user(
+    client: TestClient, db_session: Session
+) -> None:
+    now = datetime.now(UTC)
+    session_id = add_reservation(
+        db_session, iso(now - timedelta(minutes=30)), iso(now + timedelta(hours=1)), "IN_PROGRESS"
+    )
+
+    response = client.post(
+        BASE,
+        json=body(
+            start=iso(now), end=iso(now + timedelta(hours=4)), inProgressHandling="INTERRUPT"
+        ),
+    )
+
+    assert response.status_code == 201, response.text
+    assert reservation(db_session, session_id)["status"] == "COMPLETED"
+    assert response.json()["maintenance"]["status"] == "ACTIVE"
+    assert [notice.title for notice in notices(db_session, STUDENT_ANA)] == [
+        "Sesiune întreruptă: Spectrometru Raman"
+    ]
+
+
+def test_student_cannot_block_a_resource(
+    client: TestClient, as_user: Callable[[int], None]
+) -> None:
+    as_user(STUDENT_ANA)
+
+    assert client.post(BASE, json=body()).status_code == 403
+
+
+def test_block_overlapping_another_returns_409(client: TestClient) -> None:
+    client.post(BASE, json=body())
+
+    response = client.post(BASE, json=body(start=at("12:00"), end=at("20:00")))
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "MAINTENANCE_OVERLAP"
+
+
+def test_new_reservation_cannot_overlap_the_block(
+    client: TestClient, as_user: Callable[[int], None]
+) -> None:
+    client.post(BASE, json=body())
+    as_user(STUDENT_ANA)
+
+    response = client.post(
+        "/api/reservations",
+        json={
+            "resourceId": RAMAN_ID,
+            "projectId": PROJECT_ZNO,
+            "start": at("10:00"),
+            "end": at("11:00"),
+            "purpose": "Spectre Raman pentru filmele de ZnO.",
+        },
+    )
+
+    assert response.status_code == 409
