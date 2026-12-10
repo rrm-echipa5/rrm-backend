@@ -2,6 +2,9 @@
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Annotated
+
+from pydantic import StringConstraints
 
 from app.modules.reservations.schemas import ApprovalOut, ApprovalStage, ResourceRef
 from app.modules.resources.schemas import ApiModel, ApprovalFlow, PageMeta, UserRef
@@ -62,3 +65,15 @@ class ApprovalRequestPage(ApiModel):
 
     content: list[ApprovalRequestOut]
     page: PageMeta
+
+
+class ApproveReservationRequest(ApiModel):
+    """Corpul opțional al aprobării (`ApproveReservationRequest`)."""
+
+    comment: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+
+
+class RejectReservationRequest(ApiModel):
+    """Corpul respingerii (`RejectReservationRequest`); motivul este obligatoriu."""
+
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]

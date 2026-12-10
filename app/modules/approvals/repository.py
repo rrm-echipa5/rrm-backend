@@ -55,6 +55,21 @@ class ApprovalRepository(ReservationRepository):
         ).all()
         return items, total
 
+    def lock_project(self, project_id: int) -> None:
+        """Blochează rândul proiectului până la commit.
+
+        Două aprobări pe cereri diferite ale aceluiași proiect verifică astfel bugetul pe rând.
+        """
+        self._session.execute(select(Project.id).where(Project.id == project_id).with_for_update())
+
+    def commit(self) -> None:
+        """Salvează modificările."""
+        self._session.commit()
+
+    def rollback(self) -> None:
+        """Anulează modificările și eliberează blocările tranzacției."""
+        self._session.rollback()
+
     def project_budget(self, project_id: int) -> RowMapping | None:
         """Rândul proiectului din vederea `project_budgets`, sau `None`."""
         return (
