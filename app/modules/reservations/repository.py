@@ -205,6 +205,23 @@ class ReservationRepository:
         self._session.commit()
         self._session.refresh(reservation)
 
+    def find_lab_resources(
+        self, location_prefix: str, category_id: int | None
+    ) -> Sequence[Resource]:
+        """Resursele din catalog a căror locație începe cu textul dat, fără cele defecte.
+
+        Potrivirea nu ține cont de majuscule: „corp c” găsește sălile C204, C206 din „Corp C”.
+        """
+        pattern = location_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        statement = select(Resource).where(
+            Resource.deleted_at.is_(None),
+            Resource.status != "FAULTY",
+            Resource.location.ilike(f"{pattern}%", escape="\\"),
+        )
+        if category_id is not None:
+            statement = statement.where(Resource.category_id == category_id)
+        return self._session.scalars(statement.order_by(Resource.name, Resource.id)).all()
+
     def find_resource(self, resource_id: int, *, for_update: bool = False) -> Resource | None:
         """Întoarce resursa din catalog (nestearsă) cu id-ul dat, cu regulile ei, sau `None`.
 
