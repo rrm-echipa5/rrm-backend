@@ -2,19 +2,22 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from secrets import compare_digest
 from zoneinfo import ZoneInfo
 
 from app.core.errors import (
     BusinessRuleError,
     ConflictError,
+    FieldError,
     ForbiddenError,
     NotFoundError,
     SlotUnavailableError,
+    ValidationFailedError,
 )
 from app.modules.notifications.models import Notification, NotificationChannel, NotificationType
 from app.modules.notifications.service import NotificationService
 from app.modules.projects.models import Project
-from app.modules.reservations.models import Reservation, ReservationStatus
+from app.modules.reservations.models import CheckInMethod, Reservation, ReservationStatus
 from app.modules.reservations.repository import (
     OverlapError,
     ReservationFilter,
@@ -368,6 +371,65 @@ class ReservationService:
                 for approver_id in approvers
             ]
         )
+        self._repository.commit_and_refresh(reservation)
+        return self._to_out(reservation)
+
+    def check_in(
+        self, reservation_id: int, method: CheckInMethod, qr_code: str | None
+    ) -> ReservationOut:
+        """Începe rezervarea confirmată: `CONFIRMED` devine `IN_PROGRESS` (KAN-79).
+
+        Check-in-ul se face de la începutul intervalului până la termenul din regulile
+        resursei, din aplicație (`WEB`) sau cu codul QR de pe resursă (`QR`).
+        """
+        if method == CheckInMethod.QR and not qr_code:
+            raise ValidationFailedError(
+                [FieldError(field="qrCode", message="Codul QR este obligatoriu pentru metoda QR.")]
+            )
+        reservation = self._get_or_raise(reservation_id, for_update=True)
+        if not self._is_requester(reservation):
+            raise ForbiddenError("Doar solicitantul poate face check-in.")
+        if reservation.status != ReservationStatus.CONFIRMED:
+            raise ConflictError(
+                "INVALID_STATE",
+                f"Rezervarea are statusul {reservation.status} și nu permite check-in.",
+            )
+        now = datetime.now(UTC)
+        if now < reservation.start_at:
+            start = reservation.start_at.astimezone(LOCAL_TIMEZONE)
+            raise BusinessRuleError(
+                "CHECK_IN_TOO_EARLY", f"Check-in-ul se poate face de la {start:%d.%m.%Y, %H:%M}."
+            )
+        if now > reservation.check_in_deadline:
+            deadline = reservation.check_in_deadline.astimezone(LOCAL_TIMEZONE)
+            raise BusinessRuleError(
+                "CHECK_IN_EXPIRED", f"Termenul de check-in a trecut la {deadline:%H:%M}."
+            )
+        if method == CheckInMethod.QR and not compare_digest(
+            qr_code or "", reservation.resource.check_in_qr_code
+        ):
+            raise BusinessRuleError("INVALID_QR_CODE", "Codul QR nu este al resursei rezervate.")
+        reservation.status = ReservationStatus.IN_PROGRESS
+        reservation.check_in_at = now
+        reservation.check_in_method = method
+        self._repository.commit_and_refresh(reservation)
+        return self._to_out(reservation)
+
+    def check_out(self, reservation_id: int) -> ReservationOut:
+        """Încheie rezervarea în desfășurare: `IN_PROGRESS` devine `COMPLETED` (KAN-79).
+
+        Restul intervalului se eliberează singur: o rezervare încheiată nu mai ocupă resursa.
+        """
+        reservation = self._get_or_raise(reservation_id, for_update=True)
+        if not self._is_requester(reservation):
+            raise ForbiddenError("Doar solicitantul poate face check-out.")
+        if reservation.status != ReservationStatus.IN_PROGRESS:
+            raise ConflictError(
+                "INVALID_STATE",
+                f"Rezervarea are statusul {reservation.status} și nu permite check-out.",
+            )
+        reservation.status = ReservationStatus.COMPLETED
+        reservation.check_out_at = min(datetime.now(UTC), reservation.end_at)
         self._repository.commit_and_refresh(reservation)
         return self._to_out(reservation)
 

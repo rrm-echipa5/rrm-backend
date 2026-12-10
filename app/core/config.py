@@ -41,6 +41,10 @@ class Settings(BaseSettings):
     smtp_starttls: bool = True
     smtp_from: str = "Research Resource Manager <no-reply@rrm.local>"
     smtp_timeout_seconds: float = 10.0
+    # Jobul care anulează rezervările fără check-in în termen și le încheie pe cele terminate
+    # (KAN-79). Implicit e oprit, ca să nu schimbe datele de test din baza locală; pe server
+    # se pornește cu RRM_RESERVATION_JOBS_ENABLED=true.
+    reservation_jobs_enabled: bool = False
     # Folderul stocării de fișiere (diagrama de componente 5.3): manualele PDF și pozele
     # resurselor (KAN-89). În tabelul `resource_files` rămân doar metadatele.
     file_storage_dir: Path = Path("storage")
