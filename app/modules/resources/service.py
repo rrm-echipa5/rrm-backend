@@ -11,7 +11,14 @@ from app.core.errors import (
     ValidationFailedError,
 )
 from app.modules.resources.file_service import to_file_out
-from app.modules.resources.models import Resource, UsageRule
+from app.modules.resources.models import (
+    DEFAULT_BREAK_BETWEEN_MINUTES,
+    DEFAULT_CHECK_IN_DEADLINE_MINUTES,
+    DEFAULT_MAX_DURATION_MINUTES,
+    DEFAULT_MIN_DURATION_MINUTES,
+    Resource,
+    UsageRule,
+)
 from app.modules.resources.repository import ResourceFilter, ResourceRepository
 from app.modules.resources.schemas import (
     CertificationOut,
@@ -23,6 +30,8 @@ from app.modules.resources.schemas import (
     ResourceSummary,
     ResourceSummaryPage,
     ResourceWriteRequest,
+    UsageRuleOut,
+    UsageRuleUpdateRequest,
     UserRef,
 )
 from app.modules.users.models import Role
@@ -161,6 +170,59 @@ class ResourceService:
             )
         resource.deleted_at = datetime.now(UTC)
         self._repository.commit_and_refresh(resource)
+
+    def get_usage_rules(self, resource_id: int) -> UsageRuleOut:
+        """Întoarce regulile de utilizare și fluxul de aprobare ale resursei."""
+        resource = self._get_or_raise(resource_id)
+        return UsageRuleOut.model_validate(self._usage_rule(resource))
+
+    def update_usage_rules(
+        self, resource_id: int, request: UsageRuleUpdateRequest
+    ) -> UsageRuleOut:
+        """Înlocuiește regulile resursei; se aplică doar cererilor trimise de acum înainte.
+
+        Cererile și rezervările existente nu se modifică: verificările din Reservations
+        Service (KAN-73) citesc regulile la fiecare cerere nouă.
+        """
+        resource = self._get_or_raise(resource_id)
+        if resource.administrator_id != self._current_user_id and not self._is_system_admin():
+            raise ForbiddenError("Doar administratorul resursei poate modifica regulile ei.")
+        if request.min_duration_minutes > request.max_duration_minutes:
+            raise ValidationFailedError(
+                [
+                    FieldError(
+                        field="minDurationMinutes",
+                        message="Durata minimă nu poate fi mai mare decât durata maximă.",
+                    )
+                ]
+            )
+        rule = self._usage_rule(resource)
+        rule.min_duration_minutes = request.min_duration_minutes
+        rule.max_duration_minutes = request.max_duration_minutes
+        rule.break_between_minutes = request.break_between_minutes
+        rule.check_in_deadline_minutes = request.check_in_deadline_minutes
+        rule.required_certification_level = request.required_certification_level or None
+        rule.updated_at = datetime.now(UTC)
+        rule.updated_by_id = self._current_user_id
+        resource.approval_flow = request.approval_flow
+        resource.updated_at = rule.updated_at
+        self._repository.commit_and_refresh(resource)
+        return UsageRuleOut.model_validate(self._usage_rule(resource))
+
+    def _usage_rule(self, resource: Resource) -> UsageRule:
+        """Regulile resursei; o resursă fără rând în `usage_rules` primește regulile implicite.
+
+        Rândul nou se salvează doar la `PUT`; la citire, sesiunea se închide fără commit.
+        """
+        if resource.usage_rule is None:
+            resource.usage_rule = UsageRule(
+                min_duration_minutes=DEFAULT_MIN_DURATION_MINUTES,
+                max_duration_minutes=DEFAULT_MAX_DURATION_MINUTES,
+                break_between_minutes=DEFAULT_BREAK_BETWEEN_MINUTES,
+                check_in_deadline_minutes=DEFAULT_CHECK_IN_DEADLINE_MINUTES,
+                updated_at=datetime.now(UTC),
+            )
+        return resource.usage_rule
 
     def _get_or_raise(self, resource_id: int) -> Resource:
         resource = self._repository.find_by_id(resource_id)
