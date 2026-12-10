@@ -14,6 +14,7 @@ from app.modules.approvals.router import router as approvals_router
 from app.modules.auth.router import router as auth_router
 from app.modules.certifications.router import router as certifications_router
 from app.modules.dashboard.router import router as dashboard_router
+from app.modules.maintenance.router import router as maintenance_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.notifications.scheduler import email_retry_lifespan
 from app.modules.reservations.router import router as reservations_router
@@ -76,6 +77,7 @@ def create_app() -> FastAPI:
     api_router.include_router(resources_router)
     api_router.include_router(resource_files_router)
     api_router.include_router(certifications_router)
+    api_router.include_router(maintenance_router)
     api_router.include_router(reservations_router)
     api_router.include_router(approvals_router)
     api_router.include_router(settings_router)
