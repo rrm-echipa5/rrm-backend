@@ -8,9 +8,12 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.db.session import get_session, is_database_available
+from app.modules.approvals.router import router as approvals_router
 from app.modules.auth.router import router as auth_router
+from app.modules.notifications.router import router as notifications_router
 from app.modules.notifications.scheduler import email_retry_lifespan
 from app.modules.reservations.router import router as reservations_router
+from app.modules.resources.file_router import router as resource_files_router
 from app.modules.resources.router import router as resources_router
 from app.modules.settings.router import router as settings_router
 from app.modules.teams.project_router import router as projects_router
@@ -55,9 +58,12 @@ def create_app() -> FastAPI:
 
     api_router.include_router(auth_router)
     api_router.include_router(users_router)
+    api_router.include_router(notifications_router)
     api_router.include_router(user_admin_router)
     api_router.include_router(resources_router)
+    api_router.include_router(resource_files_router)
     api_router.include_router(reservations_router)
+    api_router.include_router(approvals_router)
     api_router.include_router(settings_router)
     api_router.include_router(teams_router)
     api_router.include_router(projects_router)
