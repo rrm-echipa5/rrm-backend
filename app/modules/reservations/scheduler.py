@@ -7,12 +7,12 @@ from fastapi import FastAPI
 from app.core.config import get_settings
 from app.modules.reservations.jobs import run_reservation_jobs
 
-# Cât de des caută jobul rezervările fără check-in în termen sau terminate.
+# Cât de des caută jobul rezervările fără check-in în termen, terminate sau de reamintit.
 RESERVATION_CHECK_SECONDS = 60
 
 
 def create_reservation_scheduler() -> BackgroundScheduler:
-    """Planificatorul cu jobul care închide rezervările rămase în urmă (nepornit)."""
+    """Planificatorul cu jobul rezervărilor: anulări automate și remindere (nepornit)."""
     scheduler = BackgroundScheduler(timezone="UTC")
     scheduler.add_job(
         run_reservation_jobs,
