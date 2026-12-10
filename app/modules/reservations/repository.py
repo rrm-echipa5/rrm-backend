@@ -333,3 +333,33 @@ class ReservationRepository:
         if reservation_filter.starts_before is not None:
             statement = statement.where(Reservation.start_at < reservation_filter.starts_before)
         return statement
+
+    def lock_missed_check_ins(self, now: datetime) -> Sequence[Reservation]:
+        """Rezervările confirmate al căror termen de check-in a trecut, blocate până la commit.
+
+        Rândurile blocate deja (un check-in sau o anulare în curs) se sar; dacă rămân
+        confirmate, le preia rularea următoare a jobului.
+        """
+        statement = (
+            select(Reservation)
+            .where(
+                Reservation.status == ReservationStatus.CONFIRMED,
+                Reservation.check_in_deadline < now,
+            )
+            .order_by(Reservation.id)
+            .with_for_update(of=Reservation, skip_locked=True)
+        )
+        return self._session.scalars(statement).all()
+
+    def lock_ended_in_progress(self, now: datetime) -> Sequence[Reservation]:
+        """Rezervările în desfășurare al căror interval s-a terminat, blocate până la commit."""
+        statement = (
+            select(Reservation)
+            .where(
+                Reservation.status == ReservationStatus.IN_PROGRESS,
+                Reservation.end_at <= now,
+            )
+            .order_by(Reservation.id)
+            .with_for_update(of=Reservation, skip_locked=True)
+        )
+        return self._session.scalars(statement).all()

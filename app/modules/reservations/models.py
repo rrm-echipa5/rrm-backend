@@ -40,6 +40,13 @@ class ReservationStatus(StrEnum):
     AUTO_CANCELLED = "AUTO_CANCELLED"
 
 
+class CheckInMethod(StrEnum):
+    """Cum s-a făcut check-in-ul: din aplicație sau cu codul QR de pe resursă."""
+
+    WEB = "WEB"
+    QR = "QR"
+
+
 class Approval(Base):
     """O decizie de aprobare sau respingere (tabelul `approvals`, câte una pe etapă)."""
 
