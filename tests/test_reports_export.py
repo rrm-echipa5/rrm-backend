@@ -1,10 +1,18 @@
 from collections.abc import Callable
 from io import BytesIO
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
 
-from app.modules.reports.exporters import PDF_MEDIA_TYPE, XLSX_MEDIA_TYPE
+from app.modules.reports.exporters import (
+    PDF_MEDIA_TYPE,
+    XLSX_MEDIA_TYPE,
+    Cell,
+    ReportTable,
+    build_pdf,
+    build_xlsx,
+)
 
 NOV_FROM = "2026-11-01T00:00:00+02:00"
 NOV_TO = "2026-12-01T00:00:00+02:00"
@@ -82,3 +90,46 @@ def test_unknown_export_format_returns_400(
     )
     assert response.status_code == 400
     assert response.json()["code"] == "VALIDATION_FAILED"
+
+
+def test_pdf_export_paginates_50_rows_across_multiple_pages() -> None:
+    table = ReportTable(
+        title="Raport utilizare resurse",
+        sheet_name="Utilizare",
+        filename_prefix="rrm-utilizare",
+        period_label="01.11.2026 00:00 - 01.12.2026 00:00",
+        period_slug="2026-11",
+        filters_label="Fără filtre suplimentare",
+        generated_label="10.12.2026 23:00",
+        headers=("Resursă", "Ore"),
+        rows=[[Cell(f"Resursa {i}"), Cell(float(i))] for i in range(1, 51)],
+        totals=[Cell("Total"), Cell(1275.0)],
+    )
+    pdf = build_pdf(table)
+    assert pdf.startswith(b"%PDF-1.4")
+    assert b"/Count 2" in pdf
+    assert b"/Kids [6 0 R 8 0 R]" in pdf
+    assert pdf.count(b"/Type /Page ") == 2
+    assert b"52657375727361203530" in pdf  # "Resursa 50" prezent pe pagina 2
+
+
+def test_xlsx_export_strips_invalid_xml_control_characters() -> None:
+    table = ReportTable(
+        title="Raport\x01Test",
+        sheet_name="Utilizare",
+        filename_prefix="rrm-utilizare",
+        period_label="01.11.2026 - 01.12.2026",
+        period_slug="2026-11",
+        filters_label="None",
+        generated_label="10.12.2026",
+        headers=("Resursă", "Ore"),
+        rows=[[Cell("Microscop\x01\x07SEM"), Cell(2.5)]],
+        totals=[Cell("Total"), Cell(2.5)],
+    )
+    xlsx = build_xlsx(table)
+    with ZipFile(BytesIO(xlsx)) as archive:
+        xml_bytes = archive.read("xl/worksheets/sheet1.xml")
+    root = ET.fromstring(xml_bytes)  # noqa: S314 - XML generat intern în test
+    all_text = "".join(root.itertext())
+    assert "MicroscopSEM" in all_text
+    assert "\x01" not in all_text

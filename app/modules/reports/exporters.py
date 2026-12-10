@@ -4,6 +4,7 @@ Generează fișiere OOXML `.xlsx` și `.pdf` 1.4 valide fără pachete terțe no
 cu o zecimală pentru ore și mapare completă a diacriticelor românești (`ăâîșțĂÂÎȘȚ`) în PDF.
 """
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -16,6 +17,9 @@ from app.modules.reservations.service import LOCAL_TIMEZONE
 
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PDF_MEDIA_TYPE = "application/pdf"
+PDF_ROWS_PER_PAGE = 30
+# Caractere de control nepermise în XML 1.0 (sub 0x20, în afară de tab, LF și CR).
+_INVALID_XML_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 # Stiluri OOXML (`xl/styles.xml`): 0 normal, 1 bold, 2 număr întreg, 3 ore `0.0`, 4 procent `0.0%`.
 _STYLE_TEXT = 0
@@ -202,11 +206,15 @@ def _col_letter(index: int) -> str:
     return letters
 
 
+def _sanitize_xml_text(value: str) -> str:
+    return _INVALID_XML_CHARS.sub("", value)
+
+
 def _cell_xml(row_num: int, col_idx: int, cell: Cell) -> str:
     ref = f"{_col_letter(col_idx)}{row_num}"
     if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
         return f'<c r="{ref}" s="{cell.style}"><v>{cell.value}</v></c>'
-    text_val = escape(str(cell.value))
+    text_val = escape(_sanitize_xml_text(str(cell.value)))
     return f'<c r="{ref}" t="inlineStr" s="{cell.style}"><is><t>{text_val}</t></is></c>'
 
 
@@ -334,30 +342,55 @@ def _format_cell_text(cell: Cell) -> str:
     return str(cell.value)
 
 
-def _pdf_content_stream(table: ReportTable) -> bytes:
-    lines: list[str] = [
-        "BT",
-        "/F1 14 Tf",
-        f"40 555 Td {_pdf_encode(table.title)} Tj",
-        "/F1 9 Tf",
-        f"0 -18 Td {_pdf_encode(f'Perioadă: {table.period_label}')} Tj",
-        f"0 -13 Td {_pdf_encode(f'Filtre: {table.filters_label}')} Tj",
-        f"0 -13 Td {_pdf_encode(f'Generat la: {table.generated_label}')} Tj",
-        "0 -20 Td",
-    ]
+def _pdf_page_stream(
+    table: ReportTable,
+    chunk: list[list[Cell]],
+    page_num: int,
+    total_pages: int,
+) -> bytes:
     header_line = " | ".join(table.headers)
+    sep = "-" * min(120, len(header_line))
+    if page_num == 1:
+        lines: list[str] = [
+            "BT",
+            "/F1 14 Tf",
+            f"40 555 Td {_pdf_encode(table.title)} Tj",
+            "/F1 9 Tf",
+            f"0 -18 Td {_pdf_encode(f'Perioadă: {table.period_label}')} Tj",
+            f"0 -13 Td {_pdf_encode(f'Filtre: {table.filters_label}')} Tj",
+            f"0 -13 Td {_pdf_encode(f'Generat la: {table.generated_label}')} Tj",
+            "0 -20 Td",
+        ]
+    else:
+        lines = [
+            "BT",
+            "/F1 12 Tf",
+            f"40 555 Td {_pdf_encode(f'{table.title} (continuare)')} Tj",
+            "/F1 9 Tf",
+            "0 -20 Td",
+        ]
     lines.append(f"{_pdf_encode(header_line)} Tj")
-    lines.append(f"0 -12 Td {_pdf_encode('-' * min(120, len(header_line)))} Tj")
-    for row in [*table.rows, table.totals]:
+    lines.append(f"0 -12 Td {_pdf_encode(sep)} Tj")
+    for row in chunk:
         row_text = " | ".join(_format_cell_text(cell) for cell in row)
         lines.append(f"0 -14 Td {_pdf_encode(row_text)} Tj")
     lines.append("ET")
+    lines.append(f"BT /F1 8 Tf 40 24 Td {_pdf_encode(f'Pagina {page_num} / {total_pages}')} Tj ET")
     return "\n".join(lines).encode("ascii")
 
 
+def _pdf_chunks(all_rows: list[list[Cell]]) -> list[list[list[Cell]]]:
+    if not all_rows:
+        return [[]]
+    return [
+        all_rows[i : i + PDF_ROWS_PER_PAGE] for i in range(0, len(all_rows), PDF_ROWS_PER_PAGE)
+    ]
+
+
 def build_pdf(table: ReportTable) -> bytes:
-    """Generează un PDF 1.4 landscape (A4) cu tabel, metadate și diacritice românești."""
-    stream = _pdf_content_stream(table)
+    """Generează un PDF 1.4 landscape (A4) paginat, cu antet repetat și diacritice românești."""
+    chunks = _pdf_chunks([*table.rows, table.totals])
+    total_pages = len(chunks)
     tounicode = (
         b"/CIDInit /ProcSet findresource begin\n"
         b"12 dict begin\n"
@@ -379,16 +412,19 @@ def build_pdf(table: ReportTable) -> bytes:
         b"end\n"
         b"end"
     )
+    # Obiecte fixe: 1 Catalog, 2 Pages, 3 Font, 4 Encoding, 5 ToUnicode; paginile încep la 6.
+    page_obj_ids = [6 + 2 * idx for idx in range(total_pages)]
+    kids_ref = " ".join(f"{pid} 0 R" for pid in page_obj_ids).encode("ascii")
     objects: list[bytes] = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        (
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] "
-            b"/Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>"
-        ),
+        b"<< /Type /Pages /Kids ["
+        + kids_ref
+        + b"] /Count "
+        + str(total_pages).encode("ascii")
+        + b" >>",
         (
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica "
-            b"/Encoding 5 0 R /ToUnicode 6 0 R >>"
+            b"/Encoding 4 0 R /ToUnicode 5 0 R >>"
         ),
         (
             b"<< /Type /Encoding /BaseEncoding /WinAnsiEncoding "
@@ -400,8 +436,17 @@ def build_pdf(table: ReportTable) -> bytes:
         + b" >>\nstream\n"
         + tounicode
         + b"\nendstream",
-        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
     ]
+    for idx, chunk in enumerate(chunks):
+        content_id = 7 + 2 * idx
+        stream = _pdf_page_stream(table, chunk, idx + 1, total_pages)
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] "
+            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>".encode("ascii")
+        )
+        objects.append(
+            b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream"
+        )
     out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets: list[int] = [0]
     for idx, body in enumerate(objects, start=1):
