@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.modules.maintenance.models import MaintenanceBlock
+from app.modules.maintenance.scheduler import apply_due_transitions
 from app.modules.notifications.models import Notification
 
 # Datele de test (db/seed.sql).
@@ -451,3 +452,198 @@ def test_new_reservation_cannot_overlap_the_block(
     )
 
     assert response.status_code == 409
+
+
+# --- KAN-97: citirea, modificarea, încheierea, anularea și Scheduler-ul --------------------
+
+
+def create(client: TestClient, **overrides: Any) -> dict[str, Any]:
+    response = client.post(BASE, json=body(**overrides))
+    assert response.status_code == 201, response.text
+    result: dict[str, Any] = response.json()["maintenance"]
+    return result
+
+
+def test_get_returns_the_block_with_cancelled_reservations(
+    client: TestClient, db_session: Session, as_user: Callable[[int], None]
+) -> None:
+    reservation_id = add_reservation(db_session, at("09:00"), at("11:00"))
+    block = create(client)
+    as_user(SYSTEM_ADMIN_ELENA)
+
+    response = client.get(f"{BASE}/{block['id']}")
+
+    assert response.status_code == 200, response.text
+    assert [item["id"] for item in response.json()["cancelledReservations"]] == [reservation_id]
+    assert response.json()["maintenance"]["cancelledReservationsCount"] == 1
+
+
+def test_history_hides_reason_and_count_from_other_users(
+    client: TestClient, as_user: Callable[[int], None]
+) -> None:
+    create(client)
+
+    as_admin = client.get(BASE).json()["content"]
+    as_user(STUDENT_ANA)
+    as_student = client.get(BASE).json()["content"]
+
+    assert as_admin[0]["reason"] == "Calibrarea laserului de 532 nm."
+    assert as_admin[0]["cancelledReservationsCount"] == 0
+    assert as_student[0]["reason"] is None
+    assert as_student[0]["cancelledReservationsCount"] is None
+    assert client.get(f"{BASE}/{as_admin[0]['id']}").status_code == 403
+
+
+def test_history_filters_by_status(client: TestClient) -> None:
+    create(client)
+
+    scheduled = client.get(BASE, params={"status": "SCHEDULED"}).json()
+    ended = client.get(BASE, params={"status": "CANCELLED"}).json()
+
+    assert scheduled["page"]["totalElements"] == 1
+    assert ended["page"]["totalElements"] == 0
+
+
+def test_extending_cancels_reservations_in_the_new_part(
+    client: TestClient, db_session: Session
+) -> None:
+    block = create(client)
+    later = add_reservation(db_session, at("19:00"), at("20:00"))
+
+    response = client.put(f"{BASE}/{block['id']}", json=body(end=at("21:00")))
+
+    assert response.status_code == 200, response.text
+    assert [item["id"] for item in response.json()["cancelledReservations"]] == [later]
+    assert reservation(db_session, later)["status"] == "CANCELLED"
+
+
+def test_shortening_frees_the_interval_and_tells_the_affected_users(
+    client: TestClient, db_session: Session
+) -> None:
+    reservation_id = add_reservation(db_session, at("15:00"), at("16:00"))
+    block = create(client)
+
+    response = client.put(f"{BASE}/{block['id']}", json=body(end=at("12:00")))
+
+    assert response.status_code == 200, response.text
+    assert reservation(db_session, reservation_id)["status"] == "CANCELLED"
+    titles = [notice.title for notice in notices(db_session, STUDENT_ANA)]
+    assert "Interval eliberat: Spectrometru Raman" in titles
+
+
+def test_cancelling_a_scheduled_block_frees_it(client: TestClient, db_session: Session) -> None:
+    add_reservation(db_session, at("09:00"), at("11:00"))
+    block = create(client)
+
+    response = client.post(f"{BASE}/{block['id']}/cancel")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "CANCELLED"
+    titles = [notice.title for notice in notices(db_session, STUDENT_ANA)]
+    assert "Interval eliberat: Spectrometru Raman" in titles
+    assert client.post(f"{BASE}/preview", json=body()).status_code == 200
+
+
+def test_ending_early_reactivates_the_resource(client: TestClient, db_session: Session) -> None:
+    now = datetime.now(UTC)
+    block = create(client, start=iso(now), end=iso(now + timedelta(hours=3)))
+
+    response = client.post(f"{BASE}/{block['id']}/end")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "ENDED"
+    assert response.json()["endedAt"] is not None
+    # Restul intervalului planificat redevine liber.
+    assert datetime.fromisoformat(response.json()["end"]) < now + timedelta(hours=1)
+    assert resource_status(db_session) == "ACTIVE"
+
+
+def test_indefinite_block_is_reactivated_with_end(client: TestClient, db_session: Session) -> None:
+    block = create(client, start=iso(datetime.now(UTC)), end=None)
+    assert resource_status(db_session) == "FAULTY"
+
+    response = client.post(f"{BASE}/{block['id']}/end")
+
+    assert response.status_code == 200, response.text
+    assert resource_status(db_session) == "ACTIVE"
+
+
+def test_ended_or_cancelled_blocks_cannot_change(client: TestClient) -> None:
+    block = create(client)
+    client.post(f"{BASE}/{block['id']}/cancel")
+
+    assert client.put(f"{BASE}/{block['id']}", json=body()).status_code == 409
+    assert client.post(f"{BASE}/{block['id']}/cancel").status_code == 409
+    assert client.post(f"{BASE}/{block['id']}/end").status_code == 409
+
+
+def test_start_of_an_active_block_cannot_change(client: TestClient) -> None:
+    now = datetime.now(UTC)
+    block = create(client, start=iso(now), end=iso(now + timedelta(hours=3)))
+
+    response = client.put(
+        f"{BASE}/{block['id']}",
+        json=body(start=iso(now + timedelta(hours=1)), end=iso(now + timedelta(hours=3))),
+    )
+
+    assert response.status_code == 409
+    assert response.json()["code"] == "INVALID_STATE"
+
+
+def test_active_block_can_only_be_ended_not_cancelled(client: TestClient) -> None:
+    now = datetime.now(UTC)
+    block = create(client, start=iso(now), end=iso(now + timedelta(hours=3)))
+
+    assert client.post(f"{BASE}/{block['id']}/cancel").status_code == 409
+
+
+def test_unknown_block_returns_404(client: TestClient) -> None:
+    assert client.get(f"{BASE}/{UNKNOWN_ID}").status_code == 404
+    assert client.post(f"{BASE}/{UNKNOWN_ID}/end").status_code == 404
+
+
+def test_scheduler_starts_and_ends_blocks_on_time(client: TestClient, db_session: Session) -> None:
+    block = create(client)
+    start = datetime.fromisoformat(block["start"])
+    end = datetime.fromisoformat(block["end"])
+
+    apply_due_transitions(db_session, start + timedelta(minutes=1))
+    db_session.expire_all()
+    assert db_session.get(MaintenanceBlock, block["id"]).status == "ACTIVE"  # type: ignore[union-attr]
+    assert resource_status(db_session) == "MAINTENANCE"
+
+    apply_due_transitions(db_session, end + timedelta(minutes=1))
+    db_session.expire_all()
+    ended = db_session.get(MaintenanceBlock, block["id"])
+    assert ended is not None
+    assert ended.status == "ENDED"
+    assert ended.ended_at == end
+    assert resource_status(db_session) == "ACTIVE"
+
+
+def test_scheduler_ends_a_scheduled_block_whose_interval_has_passed(
+    db_session: Session,
+) -> None:
+    # Calibrarea SEM 31 din datele de test (20-21 noiembrie 2026) a rămas programată.
+    apply_due_transitions(db_session, datetime(2026, 12, 1, tzinfo=UTC))
+
+    block = db_session.get(MaintenanceBlock, 31)
+    assert block is not None
+    assert block.status == "ENDED"
+    assert resource_status(db_session, 7) == "ACTIVE"
+
+
+def test_scheduler_keeps_an_indefinite_block_until_end(
+    client: TestClient, db_session: Session
+) -> None:
+    block = create(client, end=None)
+
+    apply_due_transitions(db_session, datetime(2030, 1, 1, tzinfo=UTC))
+
+    db_session.expire_all()
+    assert db_session.get(MaintenanceBlock, block["id"]).status == "ACTIVE"  # type: ignore[union-attr]
+    assert resource_status(db_session) == "FAULTY"
+
+
+def test_maintenance_requires_authentication(real_auth: TestClient) -> None:
+    assert real_auth.get(BASE).status_code == 401
