@@ -108,6 +108,8 @@ Toate căile au prefixul `/api`. Coloana „Tichet” arată unde a fost adăuga
 | `GET /resources/{resourceId}` | Fișa resursei, cu regulile de utilizare și `userCertified` | KAN-124, KAN-88 |
 | `POST /resources` | Adaugă o resursă (201, antet `Location`) | KAN-124 |
 | `PUT /resources/{resourceId}` | Modifică fișa resursei | KAN-124 |
+| `GET /resources/{resourceId}/usage-rules` | Regulile de utilizare și fluxul de aprobare ale resursei | KAN-92 |
+| `PUT /resources/{resourceId}/usage-rules` | Modifică regulile (durate, pauză, check-in 15-30 min, nivelul de certificare) și fluxul de aprobare; se aplică doar cererilor noi | KAN-92 |
 | `DELETE /resources/{resourceId}` | Scoate resursa din catalog (ștergere logică); 409 `RESOURCE_HAS_RESERVATIONS` dacă are rezervări viitoare | KAN-124 |
 | `GET /resources/{resourceId}/calendar` | Intervalele ocupate dintre `start` și `end` (cel mult 31 de zile) și regulile de utilizare | KAN-70 |
 | `GET /users/me/reservations` | Rezervările mele, paginate, cu filtrele `status`, `from`, `to` | KAN-77 |
