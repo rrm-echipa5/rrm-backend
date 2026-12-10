@@ -9,6 +9,7 @@ from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.db.session import get_session, is_database_available
 from app.modules.auth.router import router as auth_router
+from app.modules.notifications.scheduler import email_retry_lifespan
 from app.modules.reservations.router import router as reservations_router
 from app.modules.resources.router import router as resources_router
 from app.modules.settings.router import router as settings_router
@@ -32,6 +33,7 @@ def create_app() -> FastAPI:
         title=settings.app_name,
         docs_url=f"{settings.api_prefix}/docs",
         openapi_url=f"{settings.api_prefix}/openapi.json",
+        lifespan=email_retry_lifespan,
     )
     app.add_middleware(
         CORSMiddleware,
