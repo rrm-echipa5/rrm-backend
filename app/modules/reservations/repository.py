@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.certifications.models import Certification
 from app.modules.maintenance.models import MaintenanceBlock
-from app.modules.notifications.models import Notification
+from app.modules.notifications.models import Notification, NotificationChannel, NotificationType
 from app.modules.projects.models import Project, TeamMember
 from app.modules.reservations.models import Reservation, ReservationStatus
 from app.modules.resources.models import Resource
@@ -363,3 +363,39 @@ class ReservationRepository:
             .with_for_update(of=Reservation, skip_locked=True)
         )
         return self._session.scalars(statement).all()
+
+    def lock_confirmed_starting(self, now: datetime, until: datetime) -> Sequence[Reservation]:
+        """Rezervările confirmate care încep după `now`, până la `until`, blocate până la commit.
+
+        Două rulări simultane ale jobului nu pot trimite astfel același reminder de două ori.
+        """
+        statement = (
+            select(Reservation)
+            .where(
+                Reservation.status == ReservationStatus.CONFIRMED,
+                Reservation.start_at > now,
+                Reservation.start_at <= until,
+            )
+            .order_by(Reservation.id)
+            .with_for_update(of=Reservation, skip_locked=True)
+        )
+        return self._session.scalars(statement).all()
+
+    def last_reminders(self, reservation_ids: Sequence[int]) -> dict[int, datetime]:
+        """Momentul ultimului reminder din aplicație al fiecărei rezervări care are unul."""
+        if not reservation_ids:
+            return {}
+        statement = (
+            select(Notification.reservation_id, func.max(Notification.created_at))
+            .where(
+                Notification.reservation_id.in_(reservation_ids),
+                Notification.type == NotificationType.RESERVATION_REMINDER,
+                Notification.channel == NotificationChannel.IN_APP,
+            )
+            .group_by(Notification.reservation_id)
+        )
+        return {
+            int(reservation_id): sent_at
+            for reservation_id, sent_at in self._session.execute(statement)
+            if reservation_id is not None
+        }

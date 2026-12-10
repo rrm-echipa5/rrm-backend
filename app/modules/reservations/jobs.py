@@ -1,5 +1,5 @@
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
@@ -9,10 +9,12 @@ from app.modules.notifications.service import NotificationService
 from app.modules.reservations.models import Reservation, ReservationStatus
 from app.modules.reservations.repository import ReservationRepository
 from app.modules.reservations.service import LOCAL_TIMEZONE
+from app.modules.settings.store import SettingsStore
 
 logger = logging.getLogger(__name__)
 
 AUTO_CANCEL_REASON = "Fără check-in în termen."
+REMINDER_SETTING = "reminders.hoursBefore"
 
 
 def close_overdue_reservations(session: Session, now: datetime) -> None:
@@ -54,10 +56,68 @@ def _auto_cancel_body(reservation: Reservation) -> str:
     )
 
 
+def send_due_reminders(session: Session, now: datetime) -> None:
+    """Trimite reminderele de dinaintea rezervărilor confirmate (KAN-114).
+
+    Momentele de reminder sunt începutul rezervării minus fiecare valoare din
+    `reminders.hoursBefore`. Contează doar cele trecute până la `now` și de după confirmare: o
+    rezervare confirmată cu o oră înainte nu primește reminderul de 24 de ore. Un reminder
+    pleacă o singură dată: dacă rezervarea are deja unul de după cel mai recent moment, nu se
+    trimite altul, iar după o oprire a jobului pleacă unul singur, pentru momentul cel mai
+    recent. E-mailurile le trimite jobul de reîncercare, la următoarea rulare.
+    """
+    hours = SettingsStore(session).positive_int_list(REMINDER_SETTING)
+    repository = ReservationRepository(session)
+    upcoming = repository.lock_confirmed_starting(now, now + timedelta(hours=max(hours)))
+    last_sent = repository.last_reminders([reservation.id for reservation in upcoming])
+    notifications = NotificationService(session)
+    for reservation in upcoming:
+        confirmed_at = max(
+            [reservation.created_at, *(approval.decided_at for approval in reservation.approvals)]
+        )
+        moments = [reservation.start_at - timedelta(hours=hour) for hour in hours]
+        due = [moment for moment in moments if confirmed_at < moment <= now]
+        if not due:
+            continue
+        sent_at = last_sent.get(reservation.id)
+        if sent_at is not None and sent_at >= max(due):
+            continue
+        reminder = notifications.notify(
+            reservation.requester_id,
+            NotificationType.RESERVATION_REMINDER,
+            f"Reminder: {reservation.resource.name}",
+            _reminder_body(reservation),
+            reservation_id=reservation.id,
+            email=True,
+        )
+        reminder.created_at = now
+    session.commit()
+
+
+def _reminder_body(reservation: Reservation) -> str:
+    start = reservation.start_at.astimezone(LOCAL_TIMEZONE)
+    end = reservation.end_at.astimezone(LOCAL_TIMEZONE)
+    deadline = reservation.check_in_deadline.astimezone(LOCAL_TIMEZONE)
+    return (
+        f"Rezervarea ta pentru {reservation.resource.name} începe pe {start:%d.%m.%Y}, "
+        f"{start:%H:%M}-{end:%H:%M}. Check-in-ul se face până la {deadline:%H:%M}."
+    )
+
+
+JOBS = (
+    (close_overdue_reservations, "Închiderea rezervărilor rămase în urmă a eșuat"),
+    (send_due_reminders, "Trimiterea reminderelor a eșuat"),
+)
+
+
 def run_reservation_jobs() -> None:
-    """Jobul periodic: închide rezervările rămase în urmă, într-o sesiune proprie."""
-    try:
-        with get_session_factory()() as session:
-            close_overdue_reservations(session, datetime.now(UTC))
-    except Exception:
-        logger.exception("Închiderea rezervărilor rămase în urmă a eșuat")
+    """Jobul periodic: închide rezervările rămase în urmă și trimite reminderele.
+
+    Fiecare pas rulează în sesiunea lui, ca o eroare într-unul să nu-l oprească pe celălalt.
+    """
+    for job, failure in JOBS:
+        try:
+            with get_session_factory()() as session:
+                job(session, datetime.now(UTC))
+        except Exception:
+            logger.exception(failure)
