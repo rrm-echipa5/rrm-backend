@@ -28,6 +28,7 @@ from app.modules.reservations.schemas import (
     CalendarEntry,
     CalendarEntryType,
     Cancellation,
+    LabCalendar,
     ReservationCreateRequest,
     ReservationOut,
     ReservationSummary,
@@ -207,6 +208,23 @@ class ReservationService:
             end=end,
             rules=UsageRuleSummary.model_validate(resource.usage_rule),
             entries=entries,
+        )
+
+    def get_lab_calendar(
+        self, location: str, category_id: int | None, start: datetime, end: datetime
+    ) -> LabCalendar:
+        """Calendarul fiecărei resurse din laborator, unul lângă altul (KAN-224).
+
+        Pentru fiecare resursă se folosește aceeași logică de ocupare ca în `get_calendar`.
+        """
+        return LabCalendar(
+            location=location,
+            start=start,
+            end=end,
+            resources=[
+                self.get_calendar(resource.id, start, end)
+                for resource in self._repository.find_lab_resources(location, category_id)
+            ],
         )
 
     def list_alternative_slots(

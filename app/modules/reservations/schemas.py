@@ -166,3 +166,15 @@ class ResourceCalendar(ApiModel):
     rules: UsageRuleSummary
     # Intervalele ocupate, ordonate după început; restul intervalului este liber.
     entries: list[CalendarEntry]
+
+
+class LabCalendar(ApiModel):
+    """Calendarul consolidat al resurselor dintr-un laborator (`LabCalendar`, KAN-224).
+
+    Fiecare resursă are același calendar ca `GET /resources/{resourceId}/calendar`.
+    """
+
+    location: str
+    start: datetime
+    end: datetime
+    resources: list[ResourceCalendar]
