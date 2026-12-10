@@ -95,6 +95,9 @@ uv run alembic check             # "No new upgrade operations detected."
 ### Stocarea fișierelor
 
 Manualele PDF și pozele resurselor se salvează în folderul din `RRM_FILE_STORAGE_DIR` (implicit `storage/`, ignorat de git); în tabelul `resource_files` rămân doar metadatele. Fișierele din `db/seed.sql` au doar metadate, deci descărcarea lor întoarce 404 până se încarcă din nou.
+### Job-urile periodice
+
+La pornire, aplicația pornește Scheduler-ul (APScheduler): la fiecare minut, blocările de mentenanță programate trec în `ACTIVE` la început (resursa în `MAINTENANCE`, sau `FAULTY` fără dată de sfârșit) și în `ENDED` la sfârșit (resursa înapoi în `ACTIVE`). Cu `RRM_SMTP_HOST`, același Scheduler reia și e-mailurile netrimise (KAN-112).
 
 ## Endpoint-uri
 
@@ -127,6 +130,10 @@ Toate căile au prefixul `/api`. Coloana „Tichet” arată unde a fost adăuga
 | `POST /resources/{resourceId}/maintenance/preview` | Rezervările și cererile pe care o blocare le-ar anula, orele returnate și sesiunea în desfășurare, fără să salveze nimic; 409 `MAINTENANCE_OVERLAP`, 422 `INTERVAL_IN_PAST` | KAN-95 |
 | `POST /resources/{resourceId}/maintenance` | Blochează resursa: anulează rezervările și cererile din interval (orele revin în buget) și îi notifică pe solicitanți și pe coordonatori, cu sloturi alternative; `inProgressHandling` pentru sesiunea în desfășurare | KAN-96 |
 | `GET /resources/{resourceId}/maintenance/{maintenanceId}` | Blocarea, cu rezervările anulate din cauza ei | KAN-96 |
+| `GET /resources/{resourceId}/maintenance` | Istoricul blocărilor, cu filtrele `status`, `from`, `to` (motivul doar pentru administratori) | KAN-97 |
+| `PUT /resources/{resourceId}/maintenance/{maintenanceId}` | Modifică o blocare: extinderea anulează rezervările din partea nouă, scurtarea eliberează intervalul și îi anunță pe cei afectați | KAN-97 |
+| `POST /resources/{resourceId}/maintenance/{maintenanceId}/end` | Încheie acum o blocare în curs; resursa revine în `ACTIVE` (și din `FAULTY`) | KAN-97 |
+| `POST /resources/{resourceId}/maintenance/{maintenanceId}/cancel` | Anulează o blocare programată | KAN-97 |
 
 Erorile au corp `application/problem+json`, cu un `code` stabil (`VALIDATION_FAILED`, `NOT_FOUND`, `ACCESS_DENIED`, `RESOURCE_HAS_RESERVATIONS`, `INVALID_STATE`) și, la validare, lista `errors` cu câmpurile greșite.
 
