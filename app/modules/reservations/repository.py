@@ -74,6 +74,17 @@ class ReservationRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
+    def count_starting_between(
+        self, start: datetime, end: datetime, statuses: Sequence[str]
+    ) -> int:
+        """Numărul rezervărilor cu statusurile date care încep în intervalul `[start, end)`."""
+        statement = select(func.count(Reservation.id)).where(
+            Reservation.start_at >= start,
+            Reservation.start_at < end,
+            Reservation.status.in_(statuses),
+        )
+        return self._session.scalar(statement) or 0
+
     def find_user(self, user_id: int) -> User | None:
         """Întoarce utilizatorul cu id-ul dat sau `None`."""
         return self._session.get(User, user_id)
