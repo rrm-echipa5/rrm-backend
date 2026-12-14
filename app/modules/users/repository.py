@@ -7,7 +7,9 @@ from sqlalchemy import RowMapping, Select, func, or_, select, text, update
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from app.modules.auth.models import RefreshToken
+from app.modules.notifications.models import Notification
 from app.modules.projects.models import Team, TeamMember
+from app.modules.reservations.models import Reservation, ReservationStatus
 from app.modules.resources.models import Resource
 from app.modules.users.models import Role, User
 
@@ -172,6 +174,33 @@ class UserRepository:
             .where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
             .values(revoked_at=at)
         )
+
+    def lock_upcoming_reservations(self, user_id: int, now: datetime) -> Sequence[Reservation]:
+        """Cererile și rezervările confirmate ale utilizatorului care n-au început încă.
+
+        Rândurile rămân blocate până la commit, ca o aprobare simultană să nu le confirme.
+        """
+        statement = (
+            select(Reservation)
+            .where(
+                Reservation.requester_id == user_id,
+                Reservation.status.in_(
+                    (
+                        ReservationStatus.PENDING,
+                        ReservationStatus.PENDING_ADMIN,
+                        ReservationStatus.CONFIRMED,
+                    )
+                ),
+                Reservation.start_at > now,
+            )
+            .order_by(Reservation.start_at)
+            .with_for_update(of=Reservation)
+        )
+        return self.session.scalars(statement).all()
+
+    def add_notifications(self, notifications: Sequence[Notification]) -> None:
+        """Adaugă notificările din aplicație, salvate la commit."""
+        self.session.add_all(notifications)
 
     def touch(self, user: User) -> None:
         """Salvează modificările contului și reîncarcă `updated_at`."""
