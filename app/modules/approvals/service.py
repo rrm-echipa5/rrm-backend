@@ -114,9 +114,10 @@ class ApprovalService:
     def approve(self, reservation_id: int, comment: str | None) -> ReservationOut:
         """Aprobă etapa curentă a cererii (KAN-104, cazul de utilizare 2.2).
 
-        Rândul rezervării rămâne blocat până la commit, ca decizia să nu se suprapună cu o
-        anulare sau cu altă decizie; rândul proiectului, ca două aprobări din același proiect să
-        nu treacă amândouă de verificarea bugetului. Verificările automate se refac; prima care
+        Rândul rezervării rămâne blocat până la commit, ca decizia să nu se suprapună cu o anulare
+        sau cu altă decizie; rândul proiectului, ca două aprobări din același proiect să nu treacă
+        amândouă de verificarea bugetului. O cerere al cărei interval a început nu se mai poate
+        aproba (422 `INTERVAL_IN_PAST`, KAN-243). Verificările automate se refac; prima care
         eșuează dă 422 cu codul ei, iar la buget depășit coordonatorul este notificat. Fluxul se
         citește din cerere: etapa coordonatorului din `COORDINATOR_AND_ADMIN` trece cererea în
         `PENDING_ADMIN` (administratorul resursei este notificat), altfel ea devine `CONFIRMED`
@@ -124,6 +125,11 @@ class ApprovalService:
         """
         reservation = self._locked(reservation_id)
         stage = self._current_stage(reservation)
+        if reservation.start_at <= datetime.now(UTC):
+            raise BusinessRuleError(
+                "INTERVAL_IN_PAST",
+                "Intervalul cererii a început deja; cererea poate fi doar respinsă.",
+            )
         self._repository.lock_project(reservation.project_id)
         blocking = self.checks(reservation).blocking_codes
         if blocking:
