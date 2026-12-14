@@ -145,7 +145,7 @@ def test_without_ip_only_the_email_is_counted(limiter: LoginLimiter) -> None:
 def test_reset_keeps_the_ip_counter(limiter: LoginLimiter) -> None:
     for index in range(20):
         limiter.record_failure(f"cont{index}@usv.ro", "10.0.0.1", T0)
-    limiter.reset("cont0@usv.ro")
+    limiter.reset("cont0@usv.ro", "10.0.0.1")
 
     assert limiter.retry_after("cont0@usv.ro", "10.0.0.2", T0) is None
     assert limiter.retry_after(MIHAI, "10.0.0.1", T0) == 15 * 60
@@ -156,9 +156,28 @@ def test_retry_after_waits_for_the_longest_block(limiter: LoginLimiter) -> None:
     for index in range(20):
         limiter.record_failure(f"cont{index}@usv.ro", "10.0.0.1", T0)
     for _ in range(5):
-        limiter.record_failure(MIHAI, None, T0 + timedelta(minutes=10))
+        limiter.record_failure(MIHAI, "10.0.0.1", T0 + timedelta(minutes=10))
 
     assert limiter.retry_after(MIHAI, "10.0.0.1", T0 + timedelta(minutes=11)) == 14 * 60
+
+
+def test_a_locked_account_still_works_from_another_address(limiter: LoginLimiter) -> None:
+    for _ in range(5):
+        limiter.record_failure(MIHAI, "10.0.0.66", T0)
+
+    assert limiter.retry_after(MIHAI, "10.0.0.66", T0) == 15 * 60
+    assert limiter.retry_after(MIHAI, "10.0.0.7", T0) is None
+    assert limiter.retry_after(MIHAI.upper(), "10.0.0.7", T0) is None
+
+
+def test_reset_clears_only_the_address_that_logged_in(limiter: LoginLimiter) -> None:
+    for ip in ("10.0.0.1", "10.0.0.2"):
+        for _ in range(5):
+            limiter.record_failure(MIHAI, ip, T0)
+    limiter.reset(MIHAI, "10.0.0.1")
+
+    assert limiter.retry_after(MIHAI, "10.0.0.1", T0) is None
+    assert limiter.retry_after(MIHAI, "10.0.0.2", T0) == 15 * 60
 
 
 def test_checking_does_not_keep_unknown_emails_in_memory(limiter: LoginLimiter) -> None:

@@ -1,6 +1,10 @@
 """Limitarea încercărilor de login greșite (KAN-228), cu o fereastră glisantă în memorie.
 
-Eșecurile se numără separat pe e-mail (scris cu litere mici, existent sau nu) și pe adresa IP.
+Eșecurile se numără separat pe e-mail și adresa IP de la care se încearcă (e-mailul scris cu
+litere mici, existent sau nu) și pe adresa IP. Limita pe e-mail nu blochează contul și de pe
+alte adrese: altfel oricine ar putea ține blocat contul altcuiva cu câteva parole greșite
+(KAN-247). Ghicirea parolei unui cont de pe multe adrese rămâne limitată la câteva încercări
+pe adresă, iar fiecare adresă are și limita ei totală.
 Starea e în memoria procesului: aplicația rulează într-un singur proces uvicorn, iar o
 repornire golește contoarele, ceea ce e acceptabil pentru o limită de câteva minute.
 """
@@ -42,10 +46,13 @@ class LoginLimiter:
                 self._recent(key, now)
                 self._failures.setdefault(key, deque()).append(now)
 
-    def reset(self, email: str) -> None:
-        """Șterge eșecurile e-mailului după un login reușit (IP-ul rămâne numărat)."""
+    def reset(self, email: str, ip: str | None) -> None:
+        """Șterge eșecurile e-mailului de pe adresa dată după un login reușit.
+
+        Totalul adresei IP rămâne numărat.
+        """
         with self._lock:
-            self._failures.pop(("email", email.strip().lower()), None)
+            self._failures.pop(self._keys(email, ip)[0], None)
 
     def clear(self) -> None:
         """Golește toate contoarele (folosit în teste)."""
@@ -53,10 +60,11 @@ class LoginLimiter:
             self._failures.clear()
 
     def _keys(self, email: str, ip: str | None) -> list[tuple[str, str]]:
-        keys = [("email", email.strip().lower())]
-        if ip:
-            keys.append(("ip", ip))
-        return keys
+        """Cheia e-mailului (de pe adresa dată, dacă e cunoscută) și cheia adresei IP."""
+        account = email.strip().lower()
+        if not ip:
+            return [("email", account)]
+        return [("email", f"{account} {ip}"), ("ip", ip)]
 
     def _recent(self, key: tuple[str, str], now: datetime) -> deque[datetime] | None:
         """Eșecurile din fereastră pentru cheie; cheile fără eșecuri recente se șterg.
