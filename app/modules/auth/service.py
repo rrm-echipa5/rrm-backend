@@ -124,7 +124,9 @@ class AuthService:
         """Token-uri noi pe baza token-ului de reînnoire; cel vechi nu mai poate fi folosit.
 
         Fiecare reînnoire prelungește sesiunea cu `refresh_token_minutes` (60 de minute), deci
-        sesiunea expiră doar după o oră fără activitate.
+        sesiunea expiră doar după o oră fără activitate. Dacă un token deja retras (reînnoit
+        sau închis la logout) e folosit din nou, înseamnă că a fost copiat: toate sesiunile
+        utilizatorului se închid, inclusiv cea deschisă cu el (KAN-250).
 
         Raises:
             TokenInvalidError: Token necunoscut, deja folosit, retras la logout, expirat sau
@@ -132,6 +134,12 @@ class AuthService:
         """
         now = datetime.now(UTC)
         stored = self.repository.lock_refresh_token(hash_token(request.refresh_token))
+        if stored is not None and stored.revoked_at is not None and stored.expires_at > now:
+            # Un token retras folosit din nou a fost copiat de altcineva: sesiunile deschise cu
+            # el (sau de cel care l-a copiat) nu mai sunt de încredere (KAN-250).
+            self.repository.revoke_user_sessions(stored.user_id, now)
+            self.repository.commit()
+            raise TokenInvalidError
         if stored is None or stored.revoked_at is not None or stored.expires_at <= now:
             raise TokenInvalidError
         user = self.repository.get_user(stored.user_id)

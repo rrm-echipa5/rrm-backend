@@ -222,6 +222,56 @@ def test_refresh_token_can_be_used_only_once(real_auth: TestClient) -> None:
     assert_token_invalid(real_auth.post("/api/auth/refresh", json=body))
 
 
+def test_reusing_a_rotated_refresh_token_closes_the_new_session(real_auth: TestClient) -> None:
+    stolen = login(real_auth)
+    renewed = real_auth.post("/api/auth/refresh", json={"refreshToken": stolen["refreshToken"]})
+    assert renewed.status_code == 200
+    new_tokens = renewed.json()
+
+    assert_token_invalid(
+        real_auth.post("/api/auth/refresh", json={"refreshToken": stolen["refreshToken"]})
+    )
+
+    assert_token_invalid(real_auth.get(PROTECTED, headers=bearer(new_tokens["accessToken"])))
+    assert_token_invalid(
+        real_auth.post("/api/auth/refresh", json={"refreshToken": new_tokens["refreshToken"]})
+    )
+
+
+def test_reusing_a_refresh_token_closes_all_sessions_of_that_user_only(
+    real_auth: TestClient,
+) -> None:
+    laptop = login(real_auth)
+    phone = login(real_auth)
+    other_user = login(real_auth, IOANA)
+    first = real_auth.post("/api/auth/refresh", json={"refreshToken": laptop["refreshToken"]})
+    assert first.status_code == 200
+
+    real_auth.post("/api/auth/refresh", json={"refreshToken": laptop["refreshToken"]})
+
+    assert_token_invalid(real_auth.get(PROTECTED, headers=bearer(phone["accessToken"])))
+    assert real_auth.get(PROTECTED, headers=bearer(other_user["accessToken"])).status_code == 200
+
+
+def test_unknown_or_expired_refresh_tokens_close_no_session(
+    real_auth: TestClient, db_session: Session
+) -> None:
+    active = login(real_auth)
+    old = login(real_auth)
+    db_session.execute(
+        update(RefreshToken)
+        .where(RefreshToken.token_hash == hash_token(old["refreshToken"]))
+        .values(revoked_at=datetime.now(UTC), expires_at=datetime.now(UTC))
+    )
+
+    assert_token_invalid(real_auth.post("/api/auth/refresh", json={"refreshToken": "necunoscut"}))
+    assert_token_invalid(
+        real_auth.post("/api/auth/refresh", json={"refreshToken": old["refreshToken"]})
+    )
+
+    assert real_auth.get(PROTECTED, headers=bearer(active["accessToken"])).status_code == 200
+
+
 def test_refresh_extends_session_by_60_minutes(real_auth: TestClient, db_session: Session) -> None:
     tokens = login(real_auth)
 
