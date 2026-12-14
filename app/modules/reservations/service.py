@@ -465,7 +465,7 @@ class ReservationService:
         resource = self._repository.find_resource(request.resource_id, for_update=True)
         if resource is None:
             raise NotFoundError(f"Resursa {request.resource_id} nu există.")
-        project = self._repository.find_project(request.project_id)
+        project = self._repository.find_project(request.project_id, for_update=True)
         if project is None:
             raise NotFoundError(f"Proiectul {request.project_id} nu există.")
         rules = _Rules.of(resource)
@@ -475,7 +475,7 @@ class ReservationService:
         self._check_certification(resource, rules, request, now)
         coordinator_id = project.team.coordinator_id
         try:
-            self._check_project(project, request)
+            self._check_project(project, request, now)
         except BusinessRuleError as error:
             if error.code == "BUDGET_EXCEEDED":
                 self._notify_budget_exceeded(coordinator_id, resource, project, request)
@@ -596,7 +596,15 @@ class ReservationService:
                 f"Resursa cere certificarea de nivel {required}, iar tu {has}.",
             )
 
-    def _check_project(self, project: Project, request: ReservationCreateRequest) -> None:
+    def _check_project(
+        self, project: Project, request: ReservationCreateRequest, now: datetime
+    ) -> None:
+        """Solicitantul e în echipa proiectului, iar bugetul acoperă cererea (KAN-242).
+
+        Bugetul liber este cel rămas după rezervările confirmate, minus orele cererilor
+        proiectului care așteaptă încă o decizie: altfel, oricâte cereri mici, fiecare sub
+        bugetul rămas, ar putea ocupa resursa peste bugetul proiectului.
+        """
         if not self._repository.is_team_member(project.team_id, self._current_user_id):
             raise BusinessRuleError(
                 "NOT_PROJECT_MEMBER", "Nu faci parte din echipa acestui proiect."
@@ -607,10 +615,17 @@ class ReservationService:
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
         remaining = self._repository.remaining_hours(project.id)
-        if hours > remaining:
+        pending = self._repository.pending_hours(project.id, now)
+        if hours > remaining - pending:
+            reserved = (
+                f", din care {format_hours(pending)} h sunt cerute deja în cereri care așteaptă "
+                "aprobarea"
+                if pending > 0
+                else ""
+            )
             raise BusinessRuleError(
                 "BUDGET_EXCEEDED",
-                f"Proiectul mai are {format_hours(remaining)} h din buget, "
+                f"Proiectul mai are {format_hours(remaining)} h din buget{reserved}, "
                 f"iar cererea are {format_hours(hours)} h.",
             )
 
