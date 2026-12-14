@@ -68,6 +68,18 @@ SLOT_STEP = timedelta(minutes=15)
 SLOT_SEARCH_WINDOW = timedelta(days=7)
 DEFAULT_ALTERNATIVE_SLOTS = 5
 
+# Limitele datelor din Python (anii 1 și 9999): fereastra de căutare nu trece de ele (KAN-245).
+EARLIEST = datetime.min.replace(tzinfo=UTC)
+LATEST = datetime.max.replace(tzinfo=UTC)
+
+
+def _shifted(moment: datetime, delta: timedelta) -> datetime:
+    """`moment + delta`, oprit la limitele datelor din Python în loc de `OverflowError`."""
+    try:
+        return moment + delta
+    except OverflowError:
+        return LATEST if delta > timedelta(0) else EARLIEST
+
 
 @dataclass(frozen=True)
 class _Rules:
@@ -288,8 +300,8 @@ class ReservationService:
         )
         busy = self._repository.busy_intervals(
             [candidate.id for candidate in candidates],
-            start - SLOT_SEARCH_WINDOW - margin,
-            end + SLOT_SEARCH_WINDOW + margin,
+            _shifted(start, -(SLOT_SEARCH_WINDOW + margin)),
+            _shifted(end, SLOT_SEARCH_WINDOW + margin),
         )
         steps = SLOT_SEARCH_WINDOW // SLOT_STEP
         offsets = sorted(range(-steps, steps + 1), key=lambda step: (abs(step), step))
@@ -305,8 +317,12 @@ class ReservationService:
             same_resource = candidate.id == resource.id
             found_here = 0
             for step in offsets:
-                slot_start = start + step * SLOT_STEP
-                slot_end = slot_start + duration
+                try:
+                    slot_start = start + step * SLOT_STEP
+                    slot_end = slot_start + duration
+                except OverflowError:
+                    # Lângă anii 1 și 9999, sloturile din afara calendarului nu există.
+                    continue
                 if slot_start < now or any(
                     busy_start < slot_end and busy_end > slot_start
                     for busy_start, busy_end in blocked
@@ -361,6 +377,10 @@ class ReservationService:
     def cancel_reservation(self, reservation_id: int, reason: str | None) -> ReservationOut:
         """Anulează o cerere în așteptare sau o rezervare confirmată (KAN-78).
 
+        Anularea se face doar înainte de începutul intervalului (422 `INTERVAL_IN_PAST`,
+        KAN-249): după aceea, o rezervare confirmată fără check-in o închide jobul ca
+        neprezentare (`AUTO_CANCELLED`), ca evidența neprezentărilor să nu poată fi ocolită.
+
         Intervalul se eliberează și orele unei rezervări confirmate revin în bugetul
         proiectului singure: constrângerea de suprapunere și vederea `project_budgets` iau în
         calcul doar rezervările active. Aprobatorii implicați primesc o notificare.
@@ -374,6 +394,11 @@ class ReservationService:
             raise ConflictError(
                 "INVALID_STATE",
                 f"Rezervarea are statusul {reservation.status} și nu mai poate fi anulată.",
+            )
+        if reservation.start_at <= datetime.now(UTC):
+            raise BusinessRuleError(
+                "INTERVAL_IN_PAST",
+                "Intervalul rezervării a început deja, deci nu mai poate fi anulată.",
             )
         approvers = self._approvers_to_notify(reservation)
         # Numele celui care anulează se citește o singură dată, pentru toate notificările.
@@ -465,7 +490,7 @@ class ReservationService:
         resource = self._repository.find_resource(request.resource_id, for_update=True)
         if resource is None:
             raise NotFoundError(f"Resursa {request.resource_id} nu există.")
-        project = self._repository.find_project(request.project_id)
+        project = self._repository.find_project(request.project_id, for_update=True)
         if project is None:
             raise NotFoundError(f"Proiectul {request.project_id} nu există.")
         rules = _Rules.of(resource)
@@ -476,7 +501,7 @@ class ReservationService:
         self._check_certification(resource, rules, request, now)
         coordinator_id = project.team.coordinator_id
         try:
-            self._check_project(project, request)
+            self._check_project(project, request, now)
         except BusinessRuleError as error:
             if error.code == "BUDGET_EXCEEDED":
                 self._notify_budget_exceeded(coordinator_id, resource, project, request)
@@ -612,7 +637,15 @@ class ReservationService:
                 f"Resursa cere certificarea de nivel {required}, iar tu {has}.",
             )
 
-    def _check_project(self, project: Project, request: ReservationCreateRequest) -> None:
+    def _check_project(
+        self, project: Project, request: ReservationCreateRequest, now: datetime
+    ) -> None:
+        """Solicitantul e în echipa proiectului, iar bugetul acoperă cererea (KAN-242).
+
+        Bugetul liber este cel rămas după rezervările confirmate, minus orele cererilor
+        proiectului care așteaptă încă o decizie: altfel, oricâte cereri mici, fiecare sub
+        bugetul rămas, ar putea ocupa resursa peste bugetul proiectului.
+        """
         if not self._repository.is_team_member(project.team_id, self._current_user_id):
             raise BusinessRuleError(
                 "NOT_PROJECT_MEMBER", "Nu faci parte din echipa acestui proiect."
@@ -623,10 +656,17 @@ class ReservationService:
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
         remaining = self._repository.remaining_hours(project.id)
-        if hours > remaining:
+        pending = self._repository.pending_hours(project.id, now)
+        if hours > remaining - pending:
+            reserved = (
+                f", din care {format_hours(pending)} h sunt cerute deja în cereri care așteaptă "
+                "aprobarea"
+                if pending > 0
+                else ""
+            )
             raise BusinessRuleError(
                 "BUDGET_EXCEEDED",
-                f"Proiectul mai are {format_hours(remaining)} h din buget, "
+                f"Proiectul mai are {format_hours(remaining)} h din buget{reserved}, "
                 f"iar cererea are {format_hours(hours)} h.",
             )
 

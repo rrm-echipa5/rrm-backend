@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +17,13 @@ class Settings(BaseSettings):
     app_name: str = "Research Resource Manager API"
     api_prefix: str = "/api"
     database_url: str = "postgresql+psycopg://rrm:rrm@localhost:5432/rrm"
+    # Dimensiunea pool-ului SQLAlchemy (KAN-232): valorile implicite 5 + 10 se epuizau la 100 de
+    # cereri simultane (P01-P03), deoarece threadpool-ul FastAPI rulează până la 40 de fire în
+    # paralel. Cu 20 + 30 = 50 conexiuni acoperim toate firele fără a depăși limita implicită
+    # `max_connections = 100` din PostgreSQL.
+    db_pool_size: int = Field(default=20, ge=1)
+    db_max_overflow: int = Field(default=30, ge=0)
+    db_pool_timeout: float = Field(default=30.0, gt=0)
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
     # Cheia de semnare a token-urilor JWT (HS256). Valoarea implicită e doar pentru dezvoltare
     # locală și teste; pe orice alt mediu se setează RRM_JWT_SECRET (cel puțin 32 de caractere).

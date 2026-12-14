@@ -76,9 +76,9 @@ INSERT INTO usage_rules (resource_id, min_duration_minutes, max_duration_minutes
  (12, 30, 120, 10, 15, 1,    4);
 
 INSERT INTO resource_files (resource_id, type, title, file_name, content_type, size_bytes, storage_key, uploaded_by) VALUES
- (7,  'MANUAL', 'Manual de utilizare SEM',    'manual-sem.pdf',   'application/pdf', 2483120, 'resources/7/manual-sem.pdf',   4),
- (7,  'PHOTO',  'Microscopul SEM',            'sem.jpg',          'image/jpeg',       412883, 'resources/7/sem.jpg',          4),
- (12, 'MANUAL', 'Procedura de lucru Raman',   'raman.pdf',        'application/pdf',   918204, 'resources/12/raman.pdf',      4);
+ (7,  'MANUAL', 'Manual de utilizare SEM',    'manual-sem.pdf',   'application/pdf',     932, 'resources/7/manual-sem.pdf',   4),
+ (7,  'PHOTO',  'Microscopul SEM',            'sem.jpg',          'image/jpeg',         8338, 'resources/7/sem.jpg',          4),
+ (12, 'MANUAL', 'Procedura de lucru Raman',   'raman.pdf',        'application/pdf',     895, 'resources/12/raman.pdf',      4);
 
 -- Certificări (una retrasă, ca exemplu pentru revoke) --------------------------------
 INSERT INTO certifications (user_id, resource_id, level, granted_at, granted_by, expires_at,

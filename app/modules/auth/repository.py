@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import RefreshToken, TrustedDevice, TwoFactorChallenge
@@ -33,6 +33,15 @@ class AuthRepository:
         """Utilizatorul cu identificatorul dat."""
         return self.session.get(User, user_id)
 
+    def lock_user(self, user_id: int) -> User | None:
+        """Utilizatorul cu identificatorul dat, blocat până la finalul tranzacției."""
+        return self.session.scalar(
+            select(User)
+            .where(User.id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
     def lock_challenge(self, challenge_id: uuid.UUID) -> TwoFactorChallenge | None:
         """Cererea de cod, blocată până la finalul tranzacției (încercări simultane)."""
         return self.session.scalar(
@@ -48,6 +57,14 @@ class AuthRepository:
         """
         return self.session.scalar(
             select(RefreshToken).where(RefreshToken.token_hash == token_hash).with_for_update()
+        )
+
+    def revoke_user_sessions(self, user_id: int, now: datetime) -> None:
+        """Retrage toate token-urile de reînnoire încă active ale utilizatorului."""
+        self.session.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=now)
         )
 
     def get_refresh_token(self, token_id: int) -> RefreshToken | None:

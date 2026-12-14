@@ -120,7 +120,13 @@ uv run alembic check             # "No new upgrade operations detected."
 
 ### Stocarea fișierelor
 
-Manualele PDF și pozele resurselor se salvează în folderul din `RRM_FILE_STORAGE_DIR` (implicit `storage/`, ignorat de git); în tabelul `resource_files` rămân doar metadatele. Fișierele din `db/seed.sql` au doar metadate, deci descărcarea lor întoarce 404 până se încarcă din nou.
+Manualele PDF și pozele resurselor se salvează în folderul din `RRM_FILE_STORAGE_DIR` (implicit `storage/`, ignorat de git); în tabelul `resource_files` rămân doar metadatele. Conținutul fișierelor din `db/seed.sql` (manualul și poza SEM, procedura Raman) e în `db/seed-files/`, cu aceeași cale ca `storage_key`; după încărcarea datelor de test, se copiază în stocare cu:
+
+```bash
+uv run python -m scripts.seed_files
+```
+
+Scriptul nu suprascrie fișierele deja prezente. Fără el, descărcarea acestor fișiere întoarce 404 („Conținutul fișierului ... nu mai este stocat”).
 ### Job-urile periodice
 
 La pornire, aplicația pornește Scheduler-ul (APScheduler): la fiecare minut, blocările de mentenanță programate trec în `ACTIVE` la început (resursa în `MAINTENANCE`, sau `FAULTY` fără dată de sfârșit) și în `ENDED` la sfârșit (resursa înapoi în `ACTIVE`). Cu `RRM_SMTP_HOST`, același Scheduler reia și e-mailurile netrimise (KAN-112).

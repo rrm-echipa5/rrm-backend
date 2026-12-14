@@ -4,7 +4,10 @@ from math import ceil
 
 from app.core.errors import BusinessRuleError, ConflictError, ForbiddenError, NotFoundError
 from app.modules.auth.security import password_hash
+from app.modules.notifications.models import Notification, NotificationChannel, NotificationType
 from app.modules.projects.models import Team
+from app.modules.reservations.models import Reservation, ReservationStatus
+from app.modules.reservations.service import LOCAL_TIMEZONE
 from app.modules.resources.schemas import PageMeta, UserRef
 from app.modules.users.models import Role, User
 from app.modules.users.repository import UserFilter, UserRepository
@@ -16,6 +19,9 @@ from app.modules.users.schemas import (
     UserUpdateRequest,
 )
 
+# Motivul anulării rezervărilor viitoare ale unui cont dezactivat (KAN-248).
+DEACTIVATION_REASON = "Contul solicitantului a fost dezactivat."
+
 # Rolurile care pot căuta în lista utilizatorilor, fără câmpurile de administrare.
 SEARCH_ROLES = (Role.RESEARCHER, Role.RESOURCE_ADMIN)
 
@@ -26,7 +32,7 @@ class UserAdminService:
     `SYSTEM_ADMIN` vede toate conturile, le creează și le modifică. Cercetătorii și administratorii
     de resursă doar caută conturi active (la adăugarea unui membru sau la acordarea unei
     certificări), fără starea verificării în 2 pași. Conturile nu se șterg: dezactivarea închide
-    sesiunile deschise.
+    sesiunile deschise și anulează cererile și rezervările care n-au început (KAN-248).
 
     Args:
         repository: Accesul la utilizatori în baza de date.
@@ -120,9 +126,49 @@ class UserAdminService:
         user.updated_at = now
         if deactivates:
             self._repository.revoke_sessions(user.id, now)
+            self._cancel_upcoming_reservations(user, now)
         self._repository.touch(user)
         self._repository.commit()
         return self._accounts([user])[0]
+
+    def _cancel_upcoming_reservations(self, user: User, now: datetime) -> None:
+        """Anulează rezervările viitoare ale contului dezactivat, care altfel ar bloca resursa.
+
+        Titularul nu se mai poate autentifica să le folosească sau să le anuleze. Aprobatorul
+        care avea de decis o cerere primește o notificare în aplicație.
+        """
+        notices = []
+        for reservation in self._repository.lock_upcoming_reservations(user.id, now):
+            approver_id = {
+                ReservationStatus.PENDING: reservation.project.team.coordinator_id,
+                ReservationStatus.PENDING_ADMIN: reservation.resource.administrator_id,
+            }.get(ReservationStatus(reservation.status))
+            reservation.status = ReservationStatus.CANCELLED
+            reservation.cancelled_at = now
+            reservation.cancelled_by_id = self._current_user.id
+            reservation.cancel_reason = DEACTIVATION_REASON
+            if approver_id is not None and approver_id != self._current_user.id:
+                notices.append(self._cancellation_notice(reservation, user, approver_id))
+        self._repository.add_notifications(notices)
+
+    @staticmethod
+    def _cancellation_notice(
+        reservation: Reservation, user: User, approver_id: int
+    ) -> Notification:
+        start = reservation.start_at.astimezone(LOCAL_TIMEZONE)
+        end = reservation.end_at.astimezone(LOCAL_TIMEZONE)
+        return Notification(
+            recipient_id=approver_id,
+            channel=NotificationChannel.IN_APP,
+            type=NotificationType.RESERVATION_CANCELLED,
+            title=f"Cerere anulată: {reservation.resource.name}",
+            body=(
+                f"Cererea lui {user.name} pentru {reservation.resource.name} din "
+                f"{start:%d.%m.%Y}, {start:%H:%M}-{end:%H:%M} a fost anulată: "
+                f"{DEACTIVATION_REASON[0].lower()}{DEACTIVATION_REASON[1:]}"
+            ),
+            reservation_id=reservation.id,
+        )
 
     def _find(self, user_id: int) -> User:
         user = self._repository.get_user(user_id)

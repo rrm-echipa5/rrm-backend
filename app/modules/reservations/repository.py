@@ -33,6 +33,9 @@ NO_OVERLAP_CONSTRAINT = "reservations_no_overlap"
 # Câte zile în avans se poate face o cerere (KAN-244).
 MAX_ADVANCE_SETTING = "reservations.maxAdvanceDays"
 
+# Cererile care așteaptă o decizie: ocupă intervalul, dar nu consumă încă din buget.
+PENDING_RESERVATION_STATUSES = (ReservationStatus.PENDING, ReservationStatus.PENDING_ADMIN)
+
 # Orele rămase din bugetul proiectului, după vederea `project_budgets`.
 REMAINING_HOURS_QUERY = text("SELECT remaining_hours FROM project_budgets WHERE id = :project_id")
 
@@ -111,9 +114,21 @@ class ReservationRepository:
         )
         return self._session.scalars(statement).first()
 
-    def find_project(self, project_id: int) -> Project | None:
-        """Întoarce proiectul cu id-ul dat, cu echipa lui, sau `None`."""
-        return self._session.get(Project, project_id)
+    def find_project(self, project_id: int, *, for_update: bool = False) -> Project | None:
+        """Întoarce proiectul cu id-ul dat, cu echipa lui, sau `None`.
+
+        Cu `for_update`, rândul proiectului rămâne blocat până la commit: cererile simultane
+        din același proiect verifică bugetul una după alta, chiar dacă sunt pe resurse diferite.
+        """
+        if not for_update:
+            return self._session.get(Project, project_id)
+        statement = (
+            select(Project)
+            .where(Project.id == project_id)
+            .with_for_update(of=Project)
+            .execution_options(populate_existing=True)
+        )
+        return self._session.scalars(statement).first()
 
     def is_team_member(self, team_id: int, user_id: int) -> bool:
         """Dacă utilizatorul face parte din echipă."""
@@ -140,6 +155,18 @@ class ReservationRepository:
         """Orele rămase din bugetul proiectului (rezervările confirmate, în curs și încheiate)."""
         remaining = self._session.scalar(REMAINING_HOURS_QUERY, {"project_id": project_id})
         return remaining if remaining is not None else Decimal(0)
+
+    def pending_hours(self, project_id: int, now: datetime) -> Decimal:
+        """Orele cererilor proiectului care așteaptă încă o decizie și nu au început (KAN-242).
+
+        Ele nu intră în `project_budgets`, dar ar consuma bugetul dacă ar fi aprobate.
+        """
+        statement = select(func.coalesce(func.sum(Reservation.hours), 0)).where(
+            Reservation.project_id == project_id,
+            Reservation.status.in_(PENDING_RESERVATION_STATUSES),
+            Reservation.start_at > now,
+        )
+        return Decimal(self._session.scalar(statement) or 0)
 
     def overlaps_reservation(
         self, resource_id: int, start: datetime, end: datetime, margin_minutes: int = 0
@@ -370,6 +397,25 @@ class ReservationRepository:
             .where(
                 Reservation.status == ReservationStatus.CONFIRMED,
                 Reservation.check_in_deadline < now,
+            )
+            .order_by(Reservation.id)
+            .with_for_update(of=Reservation, skip_locked=True)
+        )
+        return self._session.scalars(statement).all()
+
+    def lock_expired_pending(self, now: datetime) -> Sequence[Reservation]:
+        """Cererile în așteptare al căror interval a început, blocate până la commit (KAN-243).
+
+        Rândurile blocate deja (o decizie sau o anulare în curs) se sar; dacă rămân în
+        așteptare, le preia rularea următoare a jobului.
+        """
+        statement = (
+            select(Reservation)
+            .where(
+                Reservation.status.in_(
+                    (ReservationStatus.PENDING, ReservationStatus.PENDING_ADMIN)
+                ),
+                Reservation.start_at <= now,
             )
             .order_by(Reservation.id)
             .with_for_update(of=Reservation, skip_locked=True)
