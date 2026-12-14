@@ -377,6 +377,10 @@ class ReservationService:
     def cancel_reservation(self, reservation_id: int, reason: str | None) -> ReservationOut:
         """Anulează o cerere în așteptare sau o rezervare confirmată (KAN-78).
 
+        Anularea se face doar înainte de începutul intervalului (422 `INTERVAL_IN_PAST`,
+        KAN-249): după aceea, o rezervare confirmată fără check-in o închide jobul ca
+        neprezentare (`AUTO_CANCELLED`), ca evidența neprezentărilor să nu poată fi ocolită.
+
         Intervalul se eliberează și orele unei rezervări confirmate revin în bugetul
         proiectului singure: constrângerea de suprapunere și vederea `project_budgets` iau în
         calcul doar rezervările active. Aprobatorii implicați primesc o notificare.
@@ -390,6 +394,11 @@ class ReservationService:
             raise ConflictError(
                 "INVALID_STATE",
                 f"Rezervarea are statusul {reservation.status} și nu mai poate fi anulată.",
+            )
+        if reservation.start_at <= datetime.now(UTC):
+            raise BusinessRuleError(
+                "INTERVAL_IN_PAST",
+                "Intervalul rezervării a început deja, deci nu mai poate fi anulată.",
             )
         approvers = self._approvers_to_notify(reservation)
         # Numele celui care anulează se citește o singură dată, pentru toate notificările.
