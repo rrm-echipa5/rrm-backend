@@ -68,6 +68,18 @@ SLOT_STEP = timedelta(minutes=15)
 SLOT_SEARCH_WINDOW = timedelta(days=7)
 DEFAULT_ALTERNATIVE_SLOTS = 5
 
+# Limitele datelor din Python (anii 1 și 9999): fereastra de căutare nu trece de ele (KAN-245).
+EARLIEST = datetime.min.replace(tzinfo=UTC)
+LATEST = datetime.max.replace(tzinfo=UTC)
+
+
+def _shifted(moment: datetime, delta: timedelta) -> datetime:
+    """`moment + delta`, oprit la limitele datelor din Python în loc de `OverflowError`."""
+    try:
+        return moment + delta
+    except OverflowError:
+        return LATEST if delta > timedelta(0) else EARLIEST
+
 
 @dataclass(frozen=True)
 class _Rules:
@@ -288,8 +300,8 @@ class ReservationService:
         )
         busy = self._repository.busy_intervals(
             [candidate.id for candidate in candidates],
-            start - SLOT_SEARCH_WINDOW - margin,
-            end + SLOT_SEARCH_WINDOW + margin,
+            _shifted(start, -(SLOT_SEARCH_WINDOW + margin)),
+            _shifted(end, SLOT_SEARCH_WINDOW + margin),
         )
         steps = SLOT_SEARCH_WINDOW // SLOT_STEP
         offsets = sorted(range(-steps, steps + 1), key=lambda step: (abs(step), step))
@@ -305,8 +317,12 @@ class ReservationService:
             same_resource = candidate.id == resource.id
             found_here = 0
             for step in offsets:
-                slot_start = start + step * SLOT_STEP
-                slot_end = slot_start + duration
+                try:
+                    slot_start = start + step * SLOT_STEP
+                    slot_end = slot_start + duration
+                except OverflowError:
+                    # Lângă anii 1 și 9999, sloturile din afara calendarului nu există.
+                    continue
                 if slot_start < now or any(
                     busy_start < slot_end and busy_end > slot_start
                     for busy_start, busy_end in blocked
