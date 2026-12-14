@@ -11,7 +11,14 @@ from app.core.config import get_settings
 @lru_cache
 def get_engine() -> Engine:
     """Creează o singură dată conexiunea la PostgreSQL, din `RRM_DATABASE_URL`."""
-    return create_engine(get_settings().database_url, pool_pre_ping=True)
+    settings = get_settings()
+    return create_engine(
+        settings.database_url,
+        pool_pre_ping=True,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_timeout=settings.db_pool_timeout,
+    )
 
 
 @lru_cache
