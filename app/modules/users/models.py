@@ -49,6 +49,9 @@ class User(Base):
     two_factor_enabled: Mapped[bool] = mapped_column(server_default=text("false"))
     # Secretul TOTP (pyotp), criptat de aplicație.
     totp_secret: Mapped[str | None] = mapped_column(String(64))
+    # Pasul de timp (de 30 de secunde) al ultimului cod TOTP acceptat: un cod se folosește o
+    # singură dată (RFC 6238, secțiunea 5.2; KAN-246).
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger)
     is_active: Mapped[bool] = mapped_column(server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

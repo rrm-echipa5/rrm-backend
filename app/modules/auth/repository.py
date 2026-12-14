@@ -33,6 +33,15 @@ class AuthRepository:
         """Utilizatorul cu identificatorul dat."""
         return self.session.get(User, user_id)
 
+    def lock_user(self, user_id: int) -> User | None:
+        """Utilizatorul cu identificatorul dat, blocat până la finalul tranzacției."""
+        return self.session.scalar(
+            select(User)
+            .where(User.id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
     def lock_challenge(self, challenge_id: uuid.UUID) -> TwoFactorChallenge | None:
         """Cererea de cod, blocată până la finalul tranzacției (încercări simultane)."""
         return self.session.scalar(
