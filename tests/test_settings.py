@@ -20,6 +20,7 @@ KEYS = [
     "calendar.maxRangeDays",
     "notifications.emailRetryMinutes",
     "reminders.hoursBefore",
+    "reservations.maxAdvanceDays",
 ]
 
 

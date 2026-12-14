@@ -14,6 +14,7 @@ SETTING_DEFAULTS: dict[str, int | tuple[int, ...]] = {
     "auth.trustedDeviceDays": 5,
     "auth.accessTokenMinutes": 15,
     "calendar.maxRangeDays": 31,
+    "reservations.maxAdvanceDays": 365,
     "notifications.emailRetryMinutes": (5, 15, 60),
 }
 
