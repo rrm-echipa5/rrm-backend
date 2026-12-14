@@ -36,6 +36,7 @@ INSERT INTO app_settings (key, value, updated_by) VALUES
  ('auth.trustedDeviceDays',           '5'::jsonb,           NULL),
  ('auth.accessTokenMinutes',          '15'::jsonb,          NULL),
  ('calendar.maxRangeDays',            '31'::jsonb,          NULL),
+ ('reservations.maxAdvanceDays',      '365'::jsonb,         NULL),
  ('notifications.emailRetryMinutes',  '[5, 15, 60]'::jsonb, NULL)
 ON CONFLICT (key) DO NOTHING;
 

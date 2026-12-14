@@ -13,6 +13,7 @@ from app.modules.notifications.models import Notification, NotificationChannel, 
 from app.modules.projects.models import Project, TeamMember
 from app.modules.reservations.models import Reservation, ReservationStatus
 from app.modules.resources.models import Resource
+from app.modules.settings.store import SettingsStore
 from app.modules.users.models import User
 
 # Rezervările care ocupă resursa în calendar: cererile în așteptare, rezervările confirmate și
@@ -28,6 +29,9 @@ BLOCKING_RESERVATION_STATUSES = (
 BLOCKING_MAINTENANCE_STATUSES = ("SCHEDULED", "ACTIVE")
 
 NO_OVERLAP_CONSTRAINT = "reservations_no_overlap"
+
+# Câte zile în avans se poate face o cerere (KAN-244).
+MAX_ADVANCE_SETTING = "reservations.maxAdvanceDays"
 
 # Cererile care așteaptă o decizie: ocupă intervalul, dar nu consumă încă din buget.
 PENDING_RESERVATION_STATUSES = (ReservationStatus.PENDING, ReservationStatus.PENDING_ADMIN)
@@ -142,6 +146,10 @@ class ReservationRepository:
             (Certification.expires_at.is_(None)) | (Certification.expires_at >= valid_on),
         )
         return self._session.scalar(statement)
+
+    def max_advance_days(self) -> int:
+        """Cu câte zile înainte se poate rezerva (setarea `reservations.maxAdvanceDays`)."""
+        return SettingsStore(self._session).positive_int(MAX_ADVANCE_SETTING)
 
     def remaining_hours(self, project_id: int) -> Decimal:
         """Orele rămase din bugetul proiectului (rezervările confirmate, în curs și încheiate)."""

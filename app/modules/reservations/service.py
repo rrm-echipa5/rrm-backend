@@ -479,11 +479,11 @@ class ReservationService:
     def create_reservation(self, request: ReservationCreateRequest) -> ReservationOut:
         """Creează cererea de rezervare după regulile resursei (KAN-73).
 
-        Verificările merg în ordinea: starea resursei, intervalul din trecut, durata,
-        suprapunerea (409 `SLOT_UNAVAILABLE`, înaintea pauzei), pauza față de rezervările
-        active, certificarea, apartenența la echipa proiectului și bugetul. Cererea devine
-        `CONFIRMED` dacă resursa are fluxul `AUTO` sau solicitantul coordonează echipa
-        proiectului; altfel rămâne `PENDING`.
+        Verificările merg în ordinea: starea resursei, intervalul din trecut, durata, cât de
+        departe în viitor începe (`reservations.maxAdvanceDays`), suprapunerea (409
+        `SLOT_UNAVAILABLE`, înaintea pauzei), pauza față de rezervările active, certificarea,
+        apartenența la echipa proiectului și bugetul. Cererea devine `CONFIRMED` dacă resursa are
+        fluxul `AUTO` sau solicitantul coordonează echipa proiectului; altfel rămâne `PENDING`.
         """
         if self._role() not in REQUESTER_ROLES:
             raise ForbiddenError("Doar studenții și cercetătorii pot solicita rezervări.")
@@ -496,6 +496,7 @@ class ReservationService:
         rules = _Rules.of(resource)
         now = datetime.now(UTC)
         self._check_resource_and_duration(resource, rules, request, now)
+        self._check_horizon(request, now)
         self._check_availability(resource, rules, request)
         self._check_certification(resource, rules, request, now)
         coordinator_id = project.team.coordinator_id
@@ -588,6 +589,21 @@ class ReservationService:
                 "DURATION_OUT_OF_RANGE",
                 f"Durata trebuie să fie între {format_minutes(rules.min_duration_minutes)} "
                 f"și {format_minutes(rules.max_duration_minutes)}.",
+            )
+
+    def _check_horizon(self, request: ReservationCreateRequest, now: datetime) -> None:
+        """Cererea începe în cel mult `reservations.maxAdvanceDays` zile de acum (KAN-244).
+
+        Fără limită, o resursă și orele din bugetul proiectului ar putea fi ocupate pe ani
+        întregi înainte.
+        """
+        days = self._repository.max_advance_days()
+        if request.start > now + timedelta(days=days):
+            last_day = (now + timedelta(days=days)).astimezone(LOCAL_TIMEZONE)
+            raise BusinessRuleError(
+                "INTERVAL_TOO_FAR",
+                f"Rezervările se pot face cu cel mult {days} de zile înainte, adică până pe "
+                f"{last_day:%d.%m.%Y}.",
             )
 
     def _check_availability(

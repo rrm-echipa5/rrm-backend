@@ -174,6 +174,7 @@ INSERT INTO app_settings (key, value, updated_by) VALUES
  ('auth.trustedDeviceDays',           '5', 1),
  ('auth.accessTokenMinutes',          '15', 1),
  ('calendar.maxRangeDays',            '31', 1),
+ ('reservations.maxAdvanceDays',      '365', 1),
  ('notifications.emailRetryMinutes',  '[5, 15, 60]', 1);
 
 -- Contoarele de identitate continuă după id-urile fixe de mai sus.
