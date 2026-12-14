@@ -18,8 +18,8 @@ from app.modules.auth.security import (
     create_access_token,
     hash_token,
     new_opaque_token,
+    totp_step,
     verify_password,
-    verify_totp,
 )
 from app.modules.settings.store import SettingsStore
 from app.modules.users.models import User
@@ -84,7 +84,9 @@ class AuthService:
     def verify_two_factor(self, request: TwoFactorVerifyRequest) -> AuthTokens:
         """Verifică codul TOTP pentru `challengeId` și întoarce token-urile sesiunii.
 
-        Un `challengeId` se folosește o singură dată și acceptă cel mult 5 coduri greșite.
+        Un `challengeId` se folosește o singură dată și acceptă cel mult 5 coduri greșite. Un
+        cod acceptat o dată (sau unul mai vechi decât el) nu mai este acceptat, nici pe altă
+        cerere de cod (KAN-246).
         Cu `rememberDevice`, răspunsul conține și `deviceToken`, care scutește dispozitivul
         de cod la următoarele login-uri, timp de `auth.trustedDeviceDays` zile.
 
@@ -95,7 +97,9 @@ class AuthService:
         challenge = self.repository.lock_challenge(request.challenge_id)
         if challenge is None:
             raise InvalidCredentialsError(INVALID_CODE)
-        user = self.repository.get_user(challenge.user_id)
+        # Rândul utilizatorului rămâne blocat: două verificări simultane cu același cod, pe
+        # cereri de cod diferite, nu pot trece amândouă.
+        user = self.repository.lock_user(challenge.user_id)
         if (
             challenge.expires_at <= now
             or user is None
@@ -105,7 +109,8 @@ class AuthService:
             self._discard(challenge)
             raise InvalidCredentialsError(INVALID_CODE)
 
-        if not verify_totp(user.totp_secret, request.code, now):
+        step = totp_step(user.totp_secret, request.code, now)
+        if step is None or (user.totp_last_step is not None and step <= user.totp_last_step):
             challenge.attempts += 1
             if challenge.attempts >= MAX_CODE_ATTEMPTS:
                 self._discard(challenge)
@@ -113,6 +118,7 @@ class AuthService:
                 self.repository.commit()
             raise InvalidCredentialsError(INVALID_CODE)
 
+        user.totp_last_step = step
         self.repository.delete(challenge)
         tokens = self.issue_tokens(user, now)
         if request.remember_device:

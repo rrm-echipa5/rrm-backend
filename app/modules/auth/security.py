@@ -69,12 +69,18 @@ def new_opaque_token() -> str:
     return secrets.token_urlsafe(32)
 
 
-def verify_totp(secret: str, code: str, at: datetime) -> bool:
-    """Verifică un cod TOTP de 6 cifre (RFC 6238, pași de 30 de secunde).
+def totp_step(secret: str, code: str, at: datetime) -> int | None:
+    """Pasul de timp al codului TOTP de 6 cifre (RFC 6238, pași de 30 de secunde), sau `None`.
 
-    Acceptă și codul din pasul anterior sau următor, pentru ceasuri ușor decalate.
+    Acceptă și codul din pasul anterior sau următor, pentru ceasuri ușor decalate. Pasul
+    întors permite refuzul unui cod folosit deja (KAN-246).
     """
-    return pyotp.TOTP(secret).verify(code, for_time=at, valid_window=1)
+    totp = pyotp.TOTP(secret)
+    current = totp.timecode(at)
+    for step in (current - 1, current, current + 1):
+        if secrets.compare_digest(totp.generate_otp(step), code):
+            return step
+    return None
 
 
 def hash_token(token: str) -> str:

@@ -28,6 +28,7 @@ CREATE TABLE users (
                        CHECK (role IN ('STUDENT', 'RESEARCHER', 'RESOURCE_ADMIN', 'SYSTEM_ADMIN')),
     two_factor_enabled boolean NOT NULL DEFAULT false,
     totp_secret        varchar(64),                            -- secretul TOTP (pyotp), criptat de aplicație
+    totp_last_step     bigint,                                 -- pasul ultimului cod TOTP acceptat
     is_active          boolean NOT NULL DEFAULT true,
     created_at         timestamptz NOT NULL DEFAULT now(),
     updated_at         timestamptz NOT NULL DEFAULT now(),
