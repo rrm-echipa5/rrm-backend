@@ -3,11 +3,13 @@
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, ValidationInfo, field_validator
+from pydantic_core import PydanticCustomError
 
 from app.modules.auth.schemas import EMAIL_PATTERN
 from app.modules.resources.schemas import ApiModel, PageMeta, UserRef
 from app.modules.users.models import Role
+from app.modules.users.passwords import weak_password_reason
 
 
 class TeamRef(ApiModel):
@@ -71,6 +73,15 @@ class UserCreateRequest(ApiModel):
     role: Role
     # Aceeași limită de sus ca la login: evită hash-uri Argon2 pe texte foarte lungi.
     password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def password_is_not_trivial(cls, password: str, info: ValidationInfo) -> str:
+        """Refuză parolele triviale, cu mesajul pe câmpul `password` (KAN-251)."""
+        reason = weak_password_reason(password, info.data.get("email"))
+        if reason is not None:
+            raise PydanticCustomError("weak_password", reason)
+        return password
 
 
 class UserUpdateRequest(ApiModel):
