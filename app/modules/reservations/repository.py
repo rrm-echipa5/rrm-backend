@@ -368,6 +368,25 @@ class ReservationRepository:
         )
         return self._session.scalars(statement).all()
 
+    def lock_expired_pending(self, now: datetime) -> Sequence[Reservation]:
+        """Cererile în așteptare al căror interval a început, blocate până la commit (KAN-243).
+
+        Rândurile blocate deja (o decizie sau o anulare în curs) se sar; dacă rămân în
+        așteptare, le preia rularea următoare a jobului.
+        """
+        statement = (
+            select(Reservation)
+            .where(
+                Reservation.status.in_(
+                    (ReservationStatus.PENDING, ReservationStatus.PENDING_ADMIN)
+                ),
+                Reservation.start_at <= now,
+            )
+            .order_by(Reservation.id)
+            .with_for_update(of=Reservation, skip_locked=True)
+        )
+        return self._session.scalars(statement).all()
+
     def lock_ended_in_progress(self, now: datetime) -> Sequence[Reservation]:
         """Rezervările în desfășurare al căror interval s-a terminat, blocate până la commit."""
         statement = (

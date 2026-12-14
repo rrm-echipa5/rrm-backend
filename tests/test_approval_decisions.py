@@ -37,6 +37,25 @@ NOTIFICATIONS = text(
 )
 
 
+# Cererile 1042 și 1048 din seed au intervalul în noiembrie 2026; o cerere începută nu se mai
+# poate aproba (KAN-243), așa că testele le mută la aceeași oră, peste 30 de zile.
+MOVE_TO_FUTURE = text(
+    """
+    UPDATE reservations
+    SET start_at = start_at + shift, end_at = end_at + shift,
+        check_in_deadline = check_in_deadline + shift
+    FROM (SELECT date_trunc('day', now()) + interval '30 days' - date_trunc('day', start_at)
+          AS shift, id AS shifted_id FROM reservations WHERE id IN (1042, 1048)) AS moved
+    WHERE id = moved.shifted_id
+    """
+)
+
+
+@pytest.fixture(autouse=True)
+def seed_requests_in_the_future(db_session: Session) -> None:
+    db_session.execute(MOVE_TO_FUTURE)
+
+
 def url(reservation_id: int, action: str) -> str:
     return f"/api/reservations/{reservation_id}/{action}"
 

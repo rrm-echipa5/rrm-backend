@@ -14,6 +14,7 @@ from app.modules.settings.store import SettingsStore
 logger = logging.getLogger(__name__)
 
 AUTO_CANCEL_REASON = "Fără check-in în termen."
+EXPIRED_REQUEST_REASON = "Cererea nu a fost aprobată până la începutul intervalului."
 REMINDER_SETTING = "reminders.hoursBefore"
 
 
@@ -21,12 +22,26 @@ def close_overdue_reservations(session: Session, now: datetime) -> None:
     """Închide rezervările rămase în urmă (KAN-79).
 
     Rezervările confirmate fără check-in până la termen devin `AUTO_CANCELLED`: intervalul și
-    orele din bugetul proiectului se eliberează, iar solicitantul primește o notificare. Cele
-    în desfășurare al căror interval s-a terminat devin `COMPLETED`, cu check-out la sfârșitul
-    intervalului. E-mailurile le trimite jobul de reîncercare, la următoarea rulare.
+    orele din bugetul proiectului se eliberează, iar solicitantul primește o notificare. La fel
+    cererile rămase în așteptare până la începutul intervalului (KAN-243): nu mai pot fi
+    folosite, deci nu mai ocupă resursa și nici lista aprobatorilor. Cele în desfășurare al
+    căror interval s-a terminat devin `COMPLETED`, cu check-out la sfârșitul intervalului.
+    E-mailurile le trimite jobul de reîncercare, la următoarea rulare.
     """
     repository = ReservationRepository(session)
     notifications = NotificationService(session)
+    for reservation in repository.lock_expired_pending(now):
+        reservation.status = ReservationStatus.AUTO_CANCELLED
+        reservation.cancelled_at = now
+        reservation.cancel_reason = EXPIRED_REQUEST_REASON
+        notifications.notify(
+            reservation.requester_id,
+            NotificationType.RESERVATION_AUTO_CANCELLED,
+            f"Cerere expirată: {reservation.resource.name}",
+            _expired_request_body(reservation),
+            reservation_id=reservation.id,
+            email=True,
+        )
     for reservation in repository.lock_missed_check_ins(now):
         reservation.status = ReservationStatus.AUTO_CANCELLED
         reservation.cancelled_at = now
@@ -53,6 +68,16 @@ def _auto_cancel_body(reservation: Reservation) -> str:
         f"Rezervarea pentru {reservation.resource.name} din {start:%d.%m.%Y}, "
         f"{start:%H:%M}-{end:%H:%M} a fost anulată automat: check-in-ul nu s-a făcut până la "
         f"{deadline:%H:%M}."
+    )
+
+
+def _expired_request_body(reservation: Reservation) -> str:
+    start = reservation.start_at.astimezone(LOCAL_TIMEZONE)
+    end = reservation.end_at.astimezone(LOCAL_TIMEZONE)
+    return (
+        f"Cererea pentru {reservation.resource.name} din {start:%d.%m.%Y}, "
+        f"{start:%H:%M}-{end:%H:%M} a expirat: nu a fost aprobată până la începutul "
+        "intervalului. Trimite o cerere nouă pentru un interval din viitor."
     )
 
 
