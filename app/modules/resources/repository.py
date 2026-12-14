@@ -6,8 +6,6 @@ from sqlalchemy import (
     Exists,
     RowMapping,
     Select,
-    Text,
-    cast,
     exists,
     func,
     literal,
@@ -22,6 +20,13 @@ from app.modules.reservations.models import Reservation
 from app.modules.reservations.repository import BLOCKING_RESERVATION_STATUSES
 from app.modules.resources.models import Resource, ResourceCategory, ResourceFile
 from app.modules.users.models import User
+
+
+def _contains_pattern(query: str) -> str:
+    r"""Modelul `ILIKE` pentru „conține textul”, cu `\`, `%` și `_` luate literal (KAN-234)."""
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
 
 # Câmpurile după care se poate sorta catalogul (`sort=câmp,asc|desc`).
 SORTABLE_COLUMNS = {
@@ -207,12 +212,29 @@ class ResourceRepository:
         if resource_filter.statuses:
             statement = statement.where(Resource.status.in_(resource_filter.statuses))
         if resource_filter.query:
-            pattern = f"%{resource_filter.query}%"
+            pattern = _contains_pattern(resource_filter.query)
+            # Specificațiile se caută în chei și valori, nu în textul JSON întreg: altfel `"`,
+            # `:` sau `{` ar găsi orice resursă (KAN-234).
+            specification = (
+                func.jsonb_each_text(Resource.specifications)
+                .table_valued("key", "value")
+                .render_derived()
+            )
+            in_specifications = exists(
+                select(literal(1))
+                .select_from(specification)
+                .where(
+                    or_(
+                        specification.c.key.ilike(pattern, escape="\\"),
+                        specification.c.value.ilike(pattern, escape="\\"),
+                    )
+                )
+            )
             statement = statement.where(
                 or_(
-                    Resource.name.ilike(pattern),
-                    Resource.location.ilike(pattern),
-                    cast(Resource.specifications, Text).ilike(pattern),
+                    Resource.name.ilike(pattern, escape="\\"),
+                    Resource.location.ilike(pattern, escape="\\"),
+                    in_specifications,
                 )
             )
         if resource_filter.tags:

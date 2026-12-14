@@ -81,6 +81,21 @@ def test_list_resources_filters_by_category_status_and_text(client: TestClient) 
     assert by_status["content"] == []
 
 
+@pytest.mark.parametrize("query", ["%", "_", "\\", '"', ":", "{"])
+def test_list_resources_search_takes_wildcards_and_json_literally(
+    client: TestClient, query: str
+) -> None:
+    body = client.get("/api/resources", params={"q": query}).json()
+
+    assert body["content"] == []
+
+
+def test_list_resources_search_matches_specification_names(client: TestClient) -> None:
+    body = client.get("/api/resources", params={"q": "rezoluție"}).json()
+
+    assert SEM_ID in {item["id"] for item in body["content"]}
+
+
 def test_list_resources_sorts_descending(client: TestClient) -> None:
     body = client.get("/api/resources", params={"sort": "name,desc"}).json()
 
