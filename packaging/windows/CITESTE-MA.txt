@@ -1,0 +1,32 @@
+Research Resource Manager {VERSION} pentru Windows
+=================================================
+
+Pornire
+-------
+1. Dublu clic pe "Start RRM.bat".
+   La prima pornire baza de date se creeaza automat (aproximativ un minut).
+2. Aplicatia se deschide in browser la http://127.0.0.1:8080
+3. Pentru oprire inchideti fereastra neagra "Research Resource Manager".
+
+Nu este nevoie de instalarea altor programe (Python, Node.js, PostgreSQL sau Docker).
+
+Conturile de test
+-----------------
+Parola tuturor conturilor: Test-RRM-2026!
+
+  elena.marin@usv.ro            administrator de sistem
+  mihai.ionescu@usv.ro          administrator de resurse
+  vlad.popa@usv.ro              administrator de resurse
+  andrei.rusu@usv.ro            cercetator (coordonatorul echipei 1)
+  radu.stan@usv.ro              cercetator (coordonatorul echipei 2)
+  ana.popescu@student.usv.ro    student
+  ioana.dumitru@student.usv.ro  student
+
+Datele si configurarea
+----------------------
+Datele (baza de date, fisierele incarcate, jurnalele) sunt in %LOCALAPPDATA%\RRM,
+nu in acest folder, deci raman la instalarea unei versiuni noi.
+Configurarea (porturile, serverul de e-mail) este in %LOCALAPPDATA%\RRM\rrm.env.
+
+Ghidul complet de instalare este in Confluence:
+"Research Resource Manager - Ghid de instalare 1.0".

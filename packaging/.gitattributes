@@ -1,0 +1,4 @@
+# Scripturile Windows păstrează CRLF (cmd.exe și Notepad), restul repository-ului rămâne LF.
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.txt text eol=crlf

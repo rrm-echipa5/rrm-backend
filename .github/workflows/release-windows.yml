@@ -1,0 +1,58 @@
+# Pachetul de instalare pentru Windows (KAN-233): construiește RRM-<versiune>-windows.zip din
+# backend-ul și frontend-ul de pe branch-ul mvp, cu packaging/build.ps1.
+#   - manual (Actions → Pachetul pentru Windows → Run workflow): arhiva rămâne ca artefact;
+#   - la un tag v* pe backend (de exemplu v1.0): arhiva se publică și într-un GitHub Release.
+# Nu rulează la pull request-uri și nu schimbă verificările din ci.yml.
+name: Pachetul pentru Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      frontend-ref:
+        description: Branch-ul sau tag-ul rrm-frontend
+        default: mvp
+      version:
+        description: Versiunea din numele arhivei
+        default: "1.0"
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write  # doar pentru GitHub Release, la tag-uri
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: RRM pentru Windows
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ inputs.version || github.ref_name }}
+      FRONTEND_REF: ${{ inputs.frontend-ref || 'mvp' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: rrm-echipa5/rrm-frontend
+          ref: ${{ env.FRONTEND_REF }}
+          path: rrm-frontend
+      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: rrm-frontend/.nvmrc
+      - name: Pachetul (packaging/build.ps1)
+        shell: pwsh
+        run: ./packaging/build.ps1 -FrontendDir rrm-frontend -Version ($env:VERSION -replace '^v', '')
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rrm-windows
+          path: packaging/out/*.zip
+          if-no-files-found: error
+      - name: GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME (Get-Item packaging/out/*.zip).FullName --generate-notes
