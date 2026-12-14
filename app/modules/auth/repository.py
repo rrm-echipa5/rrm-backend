@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.auth.models import RefreshToken, TrustedDevice, TwoFactorChallenge
@@ -57,6 +57,14 @@ class AuthRepository:
         """
         return self.session.scalar(
             select(RefreshToken).where(RefreshToken.token_hash == token_hash).with_for_update()
+        )
+
+    def revoke_user_sessions(self, user_id: int, now: datetime) -> None:
+        """Retrage toate token-urile de reînnoire încă active ale utilizatorului."""
+        self.session.execute(
+            update(RefreshToken)
+            .where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))
+            .values(revoked_at=now)
         )
 
     def get_refresh_token(self, token_id: int) -> RefreshToken | None:
