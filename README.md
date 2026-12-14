@@ -56,6 +56,18 @@ Toate endpoint-urile, în afară de `/api/health` și de cele de autentificare, 
 | 6 | Radu Stan | `RESEARCHER` | Coordonează echipa 2 |
 | 7 | Vlad Popa | `RESOURCE_ADMIN` | Administrează clusterul HPC și sala de seminar |
 
+## Pachetul pentru Windows (versiunea 1.0)
+
+Pentru livrare, aplicația completă se distribuie ca arhivă `RRM-<versiune>-windows.zip`, care rulează pe un Windows fără Docker, Python sau Node.js (KAN-233). Instalarea, conturile, configurarea și problemele cunoscute sunt în pagina **Research Resource Manager - Ghid de instalare 1.0** din Confluence.
+
+Arhiva se construiește cu `packaging/build.ps1` (local, pe Windows) sau cu workflow-ul `release-windows.yml` din GitHub Actions:
+
+```powershell
+.\packaging\build.ps1 -FrontendDir ..\rrm-frontend   # rezultatul: packaging\out\RRM-1.0-windows.zip
+```
+
+În pachet, backend-ul servește și frontend-ul compilat, prin `RRM_FRONTEND_DIR`; fără această variabilă, backend-ul servește doar API-ul, ca în dezvoltare.
+
 ## Baza de date
 
 `db/schema.sql` și `db/seed.sql` sunt scripturile din pagina **Research Resource Manager - Baza de date** din Confluence (KAN-55, KAN-56). La prima pornire, containerul le rulează în ordine, deci baza conține de la început utilizatorii, echipele, cele 5 resurse și rezervările din prototipuri. Conexiunea se configurează cu `RRM_DATABASE_URL`.
