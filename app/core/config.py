@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     # Folderul stocării de fișiere (diagrama de componente 5.3): manualele PDF și pozele
     # resurselor (KAN-89). În tabelul `resource_files` rămân doar metadatele.
     file_storage_dir: Path = Path("storage")
+    # Folderul cu frontend-ul compilat (`npm run build` în rrm-frontend, folderul `dist`).
+    # Implicit lipsește și backend-ul servește doar API-ul, ca până acum; pachetul de instalare
+    # pentru Windows (KAN-233, folderul `packaging/`) îl setează, ca aplicația să ruleze pe un
+    # singur port, fără Vite și fără CORS.
+    frontend_dir: Path | None = None
 
 
 @lru_cache
