@@ -48,8 +48,10 @@ class AuthService:
     def login(self, request: LoginRequest, client_ip: str | None = None) -> LoginResult:
         """Verifică e-mailul și parola și întoarce token-urile sau cererea pentru codul din 2 pași.
 
-        După prea multe încercări greșite pe același e-mail sau de pe aceeași adresă IP, cererea
-        e refuzată înainte de verificarea parolei, ca o parolă ghicită să nu mai fie acceptată.
+        După prea multe încercări greșite pe același e-mail de pe aceeași adresă IP, sau de pe
+        aceeași adresă IP în total, cererea e refuzată înainte de verificarea parolei, ca o
+        parolă ghicită să nu mai fie acceptată. De pe altă adresă, contul rămâne accesibil
+        (KAN-247).
 
         Raises:
             TooManyAttemptsError: S-a atins limita de încercări greșite (KAN-228).
@@ -64,7 +66,7 @@ class AuthService:
         if user is None or not check.valid or not user.is_active:
             self.limiter.record_failure(request.email, client_ip, now)
             raise InvalidCredentialsError
-        self.limiter.reset(request.email)
+        self.limiter.reset(request.email, client_ip)
         if check.new_hash is not None:
             user.password_hash = check.new_hash
             self.repository.add(user)
